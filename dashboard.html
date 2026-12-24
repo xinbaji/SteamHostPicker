@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam Tool 仪表盘</title>
+<style>
+:root{
+  --bg:#f5f6f8;
+  --surface:#ffffff;
+  --surface-2:#f9fafb;
+  --border:#e4e7ec;
+  --border-strong:#d0d5dd;
+  --text:#101828;
+  --text-2:#475467;
+  --text-3:#667085;
+  --accent:#1d4ed8;
+  --accent-hover:#1e40af;
+  --accent-soft:#eef4ff;
+  --ok:#15803d;
+  --ok-soft:#ecfdf3;
+  --fail:#b42318;
+  --fail-soft:#fef3f2;
+  --warn:#b54708;
+  --warn-soft:#fffaeb;
+  --radius:10px;
+  --radius-sm:8px;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,"SFMono-Regular",Menlo,monospace;
+  --sans:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,"Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit}
+.top{background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20}
+.wrap{max-width:1240px;margin:0 auto;padding:0 24px}
+.top-inner{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 24px;max-width:1240px;margin:0 auto;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{width:34px;height:34px;border-radius:9px;background:var(--text);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;letter-spacing:.04em;flex:none}
+.brand h1{margin:0;font-size:16px;font-weight:650;letter-spacing:-.01em}
+.brand .sub{margin:1px 0 0;font-size:12px;color:var(--text-3)}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{font-size:13px;font-weight:600;padding:8px 14px;border-radius:var(--radius-sm);border:1px solid var(--border-strong);background:var(--surface);color:var(--text);cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,transform .05s}
+.btn:hover{background:var(--surface-2)}
+.btn:active{transform:translateY(1px)}
+.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn.danger{color:var(--fail);border-color:#fecdca}
+.btn.danger:hover{background:var(--fail-soft)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--text-2)}
+.btn.ghost:hover{background:var(--surface-2)}
+.btn[disabled]{opacity:.55;cursor:not-allowed;transform:none}
+main{max-width:1240px;margin:0 auto;padding:22px 24px 40px;display:grid;gap:18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:13px 16px;min-width:0}
+.stat .k{font-size:12px;color:var(--text-3);margin-bottom:4px}
+.stat .v{font-size:20px;font-weight:650;letter-spacing:-.01em;line-height:1.25;overflow-wrap:anywhere}
+.stat .v.ok{color:var(--ok)}
+.stat .v.fail{color:var(--fail)}
+.stat .v.warn{color:var(--warn)}
+.stat .s{font-size:12px;color:var(--text-3);margin-top:4px;overflow-wrap:anywhere}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:16px 20px;min-width:0}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+.panel-head h2{margin:0;font-size:14px;font-weight:650;letter-spacing:-.01em}
+.meta{font-size:12px;color:var(--text-3)}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px}
+.check{border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 13px;background:var(--surface-2);min-width:0}
+.check .name{font-size:13px;font-weight:600;margin-bottom:6px}
+.check .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.check .host{font-size:11.5px;color:var(--text-3);margin-top:5px;font-family:var(--mono);overflow-wrap:anywhere}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.pill.ok{color:var(--ok);background:var(--ok-soft)}
+.pill.fail{color:var(--fail);background:var(--fail-soft)}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.mono{font-family:var(--mono);font-size:12px}
+.num{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+.muted{color:var(--text-3)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text-2);cursor:pointer;white-space:nowrap}
+.chip:hover{background:var(--surface-2)}
+.chip.active{background:var(--text);color:#fff;border-color:var(--text)}
+.table-wrap{max-height:440px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-sm)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+thead th{position:sticky;top:0;z-index:1;background:var(--surface-2);text-align:left;font-weight:600;font-size:12px;color:var(--text-3);padding:8px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+thead th.num{text-align:right}
+tbody td{padding:7px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:var(--surface-2)}
+td.dom{font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere}
+td.num{text-align:right;white-space:nowrap}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;line-height:1.7;white-space:nowrap}
+.tag.steam{background:var(--accent-soft);color:var(--accent)}
+.tag.github{background:#f2f4f7;color:#344054}
+.tag.community{background:var(--warn-soft);color:var(--warn)}
+.tag.other{background:#f2f4f7;color:#475467}
+.empty{padding:26px 12px;text-align:center;color:var(--text-3);font-size:13px}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:960px){.cols{grid-template-columns:1fr}}
+.cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:700px){.cfg-grid{grid-template-columns:1fr}}
+.cfg-group{border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 13px;background:var(--surface-2);min-width:0}
+.cfg-title{font-size:12px;font-weight:650;color:var(--text-2);margin-bottom:6px}
+.cfg-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 0;font-size:13px}
+.cfg-row .k{color:var(--text-3);flex:none}
+.cfg-row .v{font-family:var(--mono);font-size:12px;text-align:right;overflow-wrap:anywhere;min-width:0}
+.cfg-row .v.on{color:var(--ok);font-weight:600}
+.cfg-row .v.off{color:var(--fail);font-weight:600}
+details{margin:2px 0 4px}
+details summary{cursor:pointer;font-size:12px;color:var(--accent);user-select:none;padding:2px 0}
+details summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margin-top:4px;max-height:130px;overflow:auto;line-height:1.65;overflow-wrap:anywhere;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:6px 8px}
+.switch{position:relative;display:inline-flex;align-items:center;cursor:pointer;flex:none}
+.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch .track{width:36px;height:20px;border-radius:999px;background:var(--border-strong);transition:background .15s;position:relative;flex:none}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(16,24,40,.22)}
+.switch input:checked + .track{background:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(16px)}
+.switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
+.switch input:disabled + .track{opacity:.55}
+.log-box{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;height:420px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.65}
+.log-line{white-space:pre-wrap;word-break:break-all;color:var(--text-2)}
+.log-line.warn{color:var(--warn)}
+.log-line.ok{color:var(--ok)}
+.log-tools{display:flex;align-items:center;gap:10px}
+.log-tools label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer}
+.log-tools input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px}
+.foot{max-width:1240px;margin:0 auto;padding:0 24px 28px;font-size:12px;color:var(--text-3);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#toast{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:60;pointer-events:none}
+.toast{background:#101828;color:#fff;font-size:13px;padding:9px 14px;border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.18);max-width:320px}
+.toast.ok{background:#05603a}
+.toast.warn{background:#93370d}
+.toast.fail{background:#912018}
+@media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">ST</div>
+      <div>
+        <h1>Steam Tool</h1>
+        <p class="sub">hosts 优选 · 社区反代 · 本地仪表盘</p>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btn-retune" class="btn primary" type="button">重新调优</button>
+      <button id="btn-restart" class="btn danger" type="button">重启服务</button>
+      <button id="btn-refresh" class="btn ghost" type="button">刷新</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="stats" id="stats" aria-label="服务概览">
+    <div class="stat"><div class="k">反代服务</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+    <div class="stat"><div class="k">开机自启</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+    <div class="stat"><div class="k">本地 CA</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+    <div class="stat"><div class="k">hosts 条目</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+    <div class="stat"><div class="k">上次调优</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>连接状态</h2>
+      <span class="meta" id="check-meta">检测中</span>
+    </div>
+    <div class="checks" id="checks">
+      <div class="check"><div class="name">Steam 社区</div><div class="row"><span class="pill fail"><span class="dot"></span>检测中</span></div></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>测速结果</h2>
+      <div class="chips" id="filters"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>域名</th><th>IP</th><th class="num">延迟</th><th>分组</th></tr>
+        </thead>
+        <tbody id="rows">
+          <tr><td colspan="4" class="empty">读取中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>配置</h2>
+        <span class="meta">config.yaml</span>
+      </div>
+      <div id="config">
+        <div class="empty">读取中...</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>日志</h2>
+        <div class="log-tools">
+          <label><input type="checkbox" id="log-auto" checked>自动刷新</label>
+          <button class="btn ghost" id="btn-logs" type="button">刷新</button>
+        </div>
+      </div>
+      <div class="log-box" id="log-box"><div class="log-line muted">读取中...</div></div>
+    </section>
+  </div>
+</main>
+
+<div class="foot">
+  <span>本地面板 127.0.0.1:8765</span>
+  <span>每 4 秒自动刷新</span>
+</div>
+
+<div id="toast"></div>
+
+<script>
+(function(){
+  'use strict';
+  var $ = function(id){ return document.getElementById(id); };
+  var state = { status:null, filter:'all', lastStatus:'', lastChecks:'', lastTable:'', lastCfg:'', logAuto:true, restarting:false, busy:false, wasRunning:false, lastLog:'', lastPid:null };
+
+  var KIND_LABEL = {steam:'Steam', github:'GitHub', community:'反代', other:'其他'};
+  var KIND_ORDER = {steam:0, github:1, community:2, other:3};
+  var CHECK_ORDER = ['steam_community','steam_workshop','steam_store','github','raw_github'];
+
+  function esc(s){
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+  }
+
+  function fmtUptime(sec){
+    sec = Math.max(0, sec|0);
+    var h = Math.floor(sec/3600), m = Math.floor((sec%3600)/60), s = sec%60;
+    if(h > 0) return h + ' 小时 ' + m + ' 分';
+    if(m > 0) return m + ' 分 ' + s + ' 秒';
+    return s + ' 秒';
+  }
+
+  function toast(msg, tone){
+    var box = $('toast');
+    var el = document.createElement('div');
+    el.className = 'toast ' + (tone || '');
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(function(){
+      el.style.opacity = '0';
+      el.style.transition = 'opacity .2s';
+      setTimeout(function(){ el.remove(); }, 220);
+    }, 2600);
+  }
+
+  function renderStats(s){
+    var svc = s.service, auto = s.autostart, rt = s.retune, st = s.state || {};
+    var lastTime = rt.running ? '调优中' : (rt.last || (st.updated_at ? st.updated_at.slice(11) : '-'));
+    var lastSub = rt.running ? '正在测速选优' : (st.updated_at || '暂无记录');
+    var cards = [
+      {k:'反代服务', v: svc.proxy.listening ? '运行中' : '未监听', tone: svc.proxy.listening ? 'ok' : 'fail',
+       s: svc.proxy.host + ':' + svc.proxy.port + ' · PID ' + svc.pid + ' · 运行 ' + fmtUptime(svc.uptime_s)},
+      {k:'开机自启', v: auto.enabled ? '已开启' : '已关闭', tone: auto.enabled ? 'ok' : 'muted',
+       s: auto.task_exists ? '计划任务已注册' : '计划任务不存在'},
+      {k:'本地 CA', v: s.ca_trusted ? '已信任' : '未信任', tone: s.ca_trusted ? 'ok' : 'fail', s: '自签根证书'},
+      {k:'hosts 条目', v: String(s.hosts.entries), tone: s.hosts.block_present ? 'ok' : 'fail',
+       s: s.hosts.block_present ? '标记块已写入' : '标记块缺失'},
+      {k:'上次调优', v: lastTime, tone: rt.running ? 'warn' : 'muted', s: lastSub}
+    ];
+    var html = cards.map(function(c){
+      return '<div class="stat"><div class="k">' + esc(c.k) + '</div><div class="v ' + c.tone + '">' + esc(c.v) + '</div><div class="s">' + esc(c.s) + '</div></div>';
+    }).join('');
+    var box = $('stats');
+    if(box.getAttribute('data-h') !== html){ box.innerHTML = html; box.setAttribute('data-h', html); }
+  }
+
+  function renderChecks(s){
+    var checks = s.checks || {};
+    var keys = CHECK_ORDER.filter(function(k){ return checks[k]; });
+    Object.keys(checks).forEach(function(k){ if(keys.indexOf(k) < 0) keys.push(k); });
+    var okCount = 0;
+    keys.forEach(function(k){ if(checks[k].ok) okCount++; });
+    var meta = '检测中';
+    if(keys.length) meta = okCount + ' / ' + keys.length + ' 正常';
+    $('check-meta').textContent = meta;
+    var html = keys.map(function(k){
+      var c = checks[k];
+      var pill = c.ok
+        ? '<span class="pill ok"><span class="dot"></span>正常</span>'
+        : '<span class="pill fail"><span class="dot"></span>异常</span>';
+      var code = c.code ? ('HTTP ' + c.code) : (c.error ? esc(c.error) : '无响应');
+      var ms = c.ms != null ? ('<span class="num">' + c.ms + ' ms</span>') : '';
+      return '<div class="check"><div class="name">' + esc(c.label || k) + '</div>' +
+             '<div class="row">' + pill + '<span class="mono">' + code + '</span>' + ms + '</div>' +
+             '<div class="host">' + esc(c.host || '') + '</div></div>';
+    }).join('');
+    var box = $('checks');
+    if(box.getAttribute('data-h') !== html){ box.innerHTML = html; box.setAttribute('data-h', html); }
+  }
+
+  function renderChips(counts, updatedAt){
+    var defs = [['all','全部'],['steam','Steam'],['github','GitHub'],['community','反代']];
+    var html = defs.map(function(d){
+      var n = counts[d[0]] || 0;
+      return '<button type="button" class="chip' + (state.filter === d[0] ? ' active' : '') + '" data-filter="' + d[0] + '">' + d[1] + ' ' + n + '</button>';
+    }).join('');
+    var box = $('filters');
+    if(box.getAttribute('data-h') !== html){
+      box.innerHTML = html;
+      box.setAttribute('data-h', html);
+      Array.prototype.forEach.call(box.querySelectorAll('.chip'), function(btn){
+        btn.addEventListener('click', function(){
+          state.filter = btn.getAttribute('data-filter');
+          state.lastTable = '';
+          if(state.status) renderTable(state.status);
+        });
+      });
+    }
+    if(updatedAt){
+      var meta = document.querySelector('#filters').parentNode.querySelector('.meta');
+      if(meta) meta.textContent = '上次调优 ' + updatedAt;
+    }
+  }
+
+  function renderTable(s){
+    var entries = (s.state.entries || []).slice();
+    entries.sort(function(a,b){
+      return (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || a.domain.localeCompare(b.domain);
+    });
+    var counts = {all: entries.length, steam:0, github:0, community:0};
+    entries.forEach(function(e){ if(counts[e.kind] != null) counts[e.kind]++; });
+    renderChips(counts, s.state.updated_at);
+
+    var rows = entries.filter(function(e){ return state.filter === 'all' || e.kind === state.filter; });
+    var html = rows.map(function(e){
+      var ms = e.ms != null ? (e.ms + ' ms') : '-';
+      return '<tr><td class="dom">' + esc(e.domain) + '</td>' +
+             '<td class="mono">' + esc(e.ip) + '</td>' +
+             '<td class="num">' + esc(ms) + '</td>' +
+             '<td><span class="tag ' + esc(e.kind) + '">' + (KIND_LABEL[e.kind] || esc(e.kind)) + '</span></td></tr>';
+    }).join('');
+    if(!html) html = '<tr><td colspan="4" class="empty">暂无数据，点击「重新调优」生成测速结果</td></tr>';
+    var body = $('rows');
+    if(body.getAttribute('data-h') !== html){ body.innerHTML = html; body.setAttribute('data-h', html); }
+  }
+
+  function srcLabel(s, keys){
+    var map = {doh:'DoH', system_dns:'系统 DNS', github_hosts:'SteamHostSync', github520:'GitHub520'};
+    var on = [];
+    keys.forEach(function(k){ if(s && s[k]) on.push(map[k] || k); });
+    return on.length ? on.join(' / ') : '无';
+  }
+
+  function detailsBlock(title, items){
+    if(!items || !items.length) return '<div class="cfg-row"><span class="k">' + esc(title) + '</span><span class="v muted">无</span></div>';
+    return '<div class="cfg-row"><span class="k">' + esc(title) + '</span><span class="v">' + items.length + ' 项</span></div>' +
+           '<details><summary>查看' + esc(title) + '</summary><div class="list">' + items.map(function(i){ return esc(i); }).join('<br>') + '</div></details>';
+  }
+
+  function cfgRow(k, v, cls){
+    return '<div class="cfg-row"><span class="k">' + esc(k) + '</span><span class="v' + (cls ? ' ' + cls : '') + '">' + esc(v) + '</span></div>';
+  }
+
+  function renderConfig(cfg){
+    if(!cfg) return;
+    var p = cfg.proxy || {}, h = cfg.hosts || {}, g = cfg.github || {}, d = cfg.dashboard || {};
+    var extra = p.extra_hosts || {};
+    var extraLines = [];
+    Object.keys(extra).forEach(function(k){ extraLines.push(k + ': ' + (extra[k] || []).join(', ')); });
+    var html = '<div class="cfg-grid">';
+
+    html += '<div class="cfg-group"><div class="cfg-title">基本</div>' +
+      '<div class="cfg-row"><span class="k">开机自启</span>' +
+      '<label class="switch"><input type="checkbox" id="autostart-toggle"' + (cfg.autostart ? ' checked' : '') + '><span class="track"></span></label></div>' +
+      cfgRow('日志文件', cfg.log_file || 'logs/steam_tool.log') +
+      '</div>';
+
+    html += '<div class="cfg-group"><div class="cfg-title">反代 proxy</div>' +
+      cfgRow('启用', p.enabled ? '是' : '否', p.enabled ? 'on' : 'off') +
+      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443)) +
+      detailsBlock('反代域名', p.community_hosts || []) +
+      detailsBlock('上游节点', p.upstream_ips || []) +
+      detailsBlock('专用上游', extraLines) +
+      '</div>';
+
+    html += '<div class="cfg-group"><div class="cfg-title">hosts 优选</div>' +
+      cfgRow('启用', h.enabled ? '是' : '否', h.enabled ? 'on' : 'off') +
+      detailsBlock('域名', h.domains || []) +
+      cfgRow('候选来源', srcLabel(h.sources, ['doh','system_dns','github_hosts'])) +
+      cfgRow('单次超时', (h.timeout != null ? h.timeout : 1.2) + ' s') +
+      cfgRow('并发数', String(h.concurrency != null ? h.concurrency : 16)) +
+      cfgRow('定时刷新', (h.refresh_hours ? ('每 ' + h.refresh_hours + ' 小时') : '关闭')) +
+      cfgRow('备份目录', h.backup_dir || 'hosts_backup') +
+      detailsBlock('SteamHostSync 源', h.github_hosts_urls || []) +
+      '</div>';
+
+    html += '<div class="cfg-group"><div class="cfg-title">GitHub 优选</div>' +
+      cfgRow('启用', g.enabled ? '是' : '否', g.enabled ? 'on' : 'off') +
+      detailsBlock('域名', g.domains || []) +
+      cfgRow('候选来源', srcLabel(g.sources, ['doh','system_dns','github520'])) +
+      detailsBlock('GitHub520 源', g.github520_urls || []) +
+      '</div>';
+
+    html += '<div class="cfg-group"><div class="cfg-title">仪表盘 dashboard</div>' +
+      cfgRow('启用', d.enabled ? '是' : '否', d.enabled ? 'on' : 'off') +
+      cfgRow('监听', (d.host || '127.0.0.1') + ':' + (d.port || 8765)) +
+      '</div>';
+
+    html += '</div>';
+    var box = $('config');
+    if(box.getAttribute('data-h') !== html){
+      box.innerHTML = html;
+      box.setAttribute('data-h', html);
+      var t = $('autostart-toggle');
+      if(t) t.addEventListener('change', onToggleAutostart);
+    }
+  }
+
+  async function onToggleAutostart(ev){
+    var t = ev.target;
+    t.disabled = true;
+    try{
+      var r = await fetch('/api/autostart', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: t.checked})});
+      var d = await r.json();
+      if(d.ok){ toast('开机自启已' + (d.autostart ? '开启' : '关闭'), 'ok'); }
+      else { t.checked = !t.checked; toast(d.message || '设置失败', 'fail'); }
+    }catch(e){
+      t.checked = !t.checked;
+      toast('请求失败', 'fail');
+    }finally{
+      t.disabled = false;
+      refreshStatus();
+    }
+  }
+
+  function renderLogs(lines){
+    var box = $('log-box');
+    var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
+    var html = lines.map(function(l){
+      var cls = '';
+      if(/警告|失败|错误|Exception|Traceback|error/i.test(l)) cls = 'warn';
+      else if(/已启动|已更新|已设置|已刷新|完成/.test(l)) cls = 'ok';
+      return '<div class="log-line ' + cls + '">' + esc(l) + '</div>';
+    }).join('');
+    if(!html) html = '<div class="log-line muted">暂无日志</div>';
+    if(box.getAttribute('data-h') !== html){
+      box.innerHTML = html;
+      box.setAttribute('data-h', html);
+    }
+    if(atBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  function updateButtons(){
+    var s = state.status;
+    var running = !!(s && s.retune && s.retune.running);
+    var b = $('btn-retune');
+    b.disabled = running || state.busy || state.restarting;
+    b.textContent = running ? '调优中...' : '重新调优';
+    $('btn-restart').disabled = state.restarting;
+    $('btn-refresh').disabled = state.restarting;
+  }
+
+  function renderStatus(s){
+    state.status = s;
+    if(state.lastPid == null) state.lastPid = s.service.pid;
+    renderStats(s);
+    renderChecks(s);
+    renderTable(s);
+    renderConfig(s.config);
+    updateButtons();
+    if(s.retune && s.retune.running){
+      state.wasRunning = true;
+    }else if(state.wasRunning){
+      state.wasRunning = false;
+      toast('调优完成', 'ok');
+      refreshLogs();
+    }
+    if(s.retune && s.retune.error){
+      toast('调优失败: ' + s.retune.error, 'fail');
+    }
+  }
+
+  async function refreshStatus(){
+    try{
+      var r = await fetch('/api/status', {cache:'no-store'});
+      if(!r.ok) return;
+      var d = await r.json();
+      if(d && d.ok) renderStatus(d);
+    }catch(e){}
+  }
+
+  async function refreshLogs(){
+    try{
+      var r = await fetch('/api/logs?tail=200', {cache:'no-store'});
+      if(!r.ok) return;
+      var d = await r.json();
+      renderLogs(d.lines || []);
+    }catch(e){}
+  }
+
+  async function doRetune(){
+    if(state.busy || state.restarting) return;
+    if(state.status && state.status.retune && state.status.retune.running) return;
+    state.busy = true;
+    updateButtons();
+    try{
+      var r = await fetch('/api/retune', {method:'POST'});
+      var d = await r.json();
+      if(d.ok){ toast(d.message || '已开始重新调优', 'ok'); state.wasRunning = true; }
+      else { toast(d.message || '无法开始调优', 'warn'); }
+      refreshStatus();
+    }catch(e){
+      toast('请求失败', 'fail');
+    }finally{
+      state.busy = false;
+      updateButtons();
+    }
+  }
+
+  async function doRestart(){
+    if(state.restarting) return;
+    if(!confirm('确定重启服务？重启期间约 1 到 2 秒不可用。')) return;
+    var oldPid = state.status ? state.status.service.pid : null;
+    state.restarting = true;
+    updateButtons();
+    try{
+      await fetch('/api/restart', {method:'POST'});
+      toast('服务重启中...', 'warn');
+      await new Promise(function(r){ setTimeout(r, 1500); });
+      var ok = false;
+      for(var i = 0; i < 40; i++){
+        try{
+          var r = await fetch('/api/status', {cache:'no-store'});
+          if(r.ok){
+            var d = await r.json();
+            if(d && d.ok && d.service.pid !== oldPid){
+              ok = true;
+              state.restarting = false;
+              state.lastPid = d.service.pid;
+              state.lastTable = '';
+              renderStatus(d);
+              toast('服务已恢复', 'ok');
+              refreshLogs();
+              break;
+            }
+          }
+        }catch(e){}
+        await new Promise(function(r){ setTimeout(r, 600); });
+      }
+      if(!ok){
+        state.restarting = false;
+        updateButtons();
+        toast('服务未在预期时间内恢复，请查看日志', 'fail');
+      }
+    }catch(e){
+      state.restarting = false;
+      updateButtons();
+      toast('请求失败', 'fail');
+    }
+  }
+
+  $('btn-retune').addEventListener('click', doRetune);
+  $('btn-restart').addEventListener('click', doRestart);
+  $('btn-refresh').addEventListener('click', function(){
+    state.lastStatus = '';
+    refreshStatus();
+    refreshLogs();
+  });
+  $('btn-logs').addEventListener('click', function(){ refreshLogs(); });
+  $('log-auto').addEventListener('change', function(ev){
+    state.logAuto = ev.target.checked;
+    if(state.logAuto) refreshLogs();
+  });
+
+  async function tick(){
+    if(document.hidden) return;
+    await refreshStatus();
+    if(state.logAuto) await refreshLogs();
+  }
+
+  refreshStatus();
+  refreshLogs();
+  setInterval(tick, 4000);
+  document.addEventListener('visibilitychange', function(){
+    if(!document.hidden){ refreshStatus(); if(state.logAuto) refreshLogs(); }
+  });
+})();
+</script>
+</body>
+</html>

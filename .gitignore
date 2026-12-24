@@ -1,0 +1,18 @@
+# 运行时数据（本地生成，不入库）
+certs/
+logs/
+cache/
+hosts_backup/
+state.json
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

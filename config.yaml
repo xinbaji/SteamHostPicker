@@ -1,0 +1,130 @@
+# ============================================================
+# Steam Tool 配置文件
+# ============================================================
+
+# 开机自启开关（默认开）
+# true  = 登录 Windows 时自动启动本工具（计划任务，最高权限，不弹 UAC）
+# false = 取消开机自启
+autostart: true
+# 本地反代：绕过 steamcommunity.com 的 SNI 阻断（社区 / 创意工坊）
+proxy:
+  enabled: true
+  listen_host: 127.0.0.1
+  listen_port: 443
+  # 走本地反代的域名（hosts 里指向 127.0.0.1）
+  community_hosts:
+    - steamcommunity.com
+    - www.steamcommunity.com
+    - raw.githubusercontent.com
+  # 按域名指定上游 IP 池（同样被 SNI 阻断的域名用；其余走上面的 upstream_ips）
+  extra_hosts:
+    raw.githubusercontent.com:
+      - 185.199.108.133
+      - 185.199.109.133
+      - 185.199.111.133
+      - 185.199.110.133
+  # 无 SNI 直连的上游 Akamai 节点（备选池，按顺序尝试；失败会自动尝试测速得到的其他节点）
+  upstream_ips:
+    - 23.33.126.183
+    - 23.46.155.170
+    - 23.46.155.168
+    - 23.46.155.165
+    - 23.33.126.149
+    - 23.46.155.164
+
+# 自动获取并测速选优 Steam hosts
+hosts:
+  enabled: true
+  # 参与测速优选的域名（商店 / API / 静态 CDN；社区域名走反代，不在此列）
+  domains:
+    - store.steampowered.com
+    - api.steampowered.com
+    - help.steampowered.com
+    - login.steampowered.com
+    - checkout.steampowered.com
+    - store.akamai.steamstatic.com
+    - cdn.akamai.steamstatic.com
+    - community.akamai.steamstatic.com
+    - steamcdn-a.akamaihd.net
+    - steamcommunity-a.akamaihd.net
+    - steamuserimages-a.akamaihd.net
+    - steamstore-a.akamaihd.net
+    - steamgames.com
+    - steam-chat.com
+    - media.steampowered.com
+    - community.cloudflare.steamstatic.com
+    - community.fastly.steamstatic.com
+  # 候选 IP 来源
+  sources:
+    doh: true            # 阿里 / 腾讯 DoH 加密解析（防污染）
+    system_dns: true     # 系统 DNS 解析
+    github_hosts: true   # 从公开 Steam hosts 仓库拉取
+  github_hosts_urls:
+    - https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/Hosts_steam
+    - https://api.github.com/repos/Clov614/SteamHostSync/contents/Hosts_steam
+  timeout: 1.2           # 单次 TCP 探测超时（秒）
+  concurrency: 16        # 测速并发数
+  refresh_hours: 6       # 定时刷新间隔（小时，0 = 不刷新）
+  backup_dir: hosts_backup
+  # hosts 文件路径（留空 = 系统默认）
+  hosts_file: ""
+
+# GitHub 及其分域名 hosts 自动测速选优（接管原 GitHub520 hosts 段）
+github:
+  enabled: true
+  domains:
+    - alive.github.com
+    - api.github.com
+    - api.individual.githubcopilot.com
+    - avatars.githubusercontent.com
+    - avatars0.githubusercontent.com
+    - avatars1.githubusercontent.com
+    - avatars2.githubusercontent.com
+    - avatars3.githubusercontent.com
+    - avatars4.githubusercontent.com
+    - avatars5.githubusercontent.com
+    - camo.githubusercontent.com
+    - central.github.com
+    - cloud.githubusercontent.com
+    - codeload.github.com
+    - collector.github.com
+    - desktop.githubusercontent.com
+    - favicons.githubusercontent.com
+    - gist.github.com
+    - github-cloud.s3.amazonaws.com
+    - github-com.s3.amazonaws.com
+    - github-production-release-asset-2e65be.s3.amazonaws.com
+    - github-production-repository-file-5c1aeb.s3.amazonaws.com
+    - github-production-user-asset-6210df.s3.amazonaws.com
+    - github.blog
+    - github.com
+    - github.community
+    - github.githubassets.com
+    - github.global.ssl.fastly.net
+    - github.io
+    - github.map.fastly.net
+    - githubstatus.com
+    - live.github.com
+    - media.githubusercontent.com
+    - objects.githubusercontent.com
+    - pipelines.actions.githubusercontent.com
+    - private-user-images.githubusercontent.com
+    - user-images.githubusercontent.com
+    - vscode.dev
+    - education.github.com
+  sources:
+    doh: true            # 阿里 / 腾讯 DoH 加密解析
+    system_dns: true     # 系统 DNS 解析
+    github520: true      # 从 GitHub520 仓库拉候选 IP
+  github520_urls:
+    - https://raw.hellogithub.com/hosts
+    - https://fastly.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts
+
+# 本地仪表盘（浅色主题，127.0.0.1 端口访问）
+dashboard:
+  enabled: true
+  host: 127.0.0.1
+  port: 8765
+
+# 日志文件（相对本脚本目录）
+log_file: logs/steam_tool.log
