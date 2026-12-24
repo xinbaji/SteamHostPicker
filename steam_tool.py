@@ -25,6 +25,7 @@ import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -285,12 +286,62 @@ def doh_query(name, timeout=5):
     return ips
 
 
-def system_dns(name):
+def _dns_skip_name(data, off):
+    while True:
+        if off >= len(data):
+            return off
+        ln = data[off]
+        if ln == 0:
+            return off + 1
+        if ln & 0xC0 == 0xC0:
+            return off + 2
+        off += 1 + ln
+
+
+def _dns_a(name, server, timeout=2.5):
+    tid = int(time.time() * 1000) & 0xFFFF
+    q = b""
+    for part in name.strip(".").split("."):
+        q += bytes([len(part)]) + part.encode("ascii")
+    q += b"\x00" + struct.pack("!HH", 1, 1)
+    pkt = struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0) + q
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
     try:
-        infos = socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)
-        return {i[4][0] for i in infos if valid_public_ip(i[4][0])}
-    except Exception:
+        sock.sendto(pkt, (server, 53))
+        data, _ = sock.recvfrom(2048)
+    finally:
+        sock.close()
+    if len(data) < 12:
         return set()
+    _id, _flags, qd, an, _ns, _ar = struct.unpack("!HHHHHH", data[:12])
+    off = 12
+    for _ in range(qd):
+        off = _dns_skip_name(data, off) + 4
+    ips = set()
+    for _ in range(an):
+        off = _dns_skip_name(data, off)
+        if off + 10 > len(data):
+            break
+        rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+        off += 10
+        if rtype == 1 and rdlen == 4 and off + 4 <= len(data):
+            ip = ".".join(str(b) for b in data[off:off + 4])
+            if valid_public_ip(ip):
+                ips.add(ip)
+        off += rdlen
+    return ips
+
+
+def system_dns(name, timeout=2.5):
+    """直接向公共 DNS 服务器发 UDP 查询，绕过本机 hosts 与 DNS 缓存，拿真实解析结果。"""
+    ips = set()
+    for srv in ("223.5.5.5", "119.29.29.29", "114.114.114.114"):
+        try:
+            ips |= _dns_a(name, srv, timeout)
+        except Exception:
+            pass
+    return ips
 
 
 CACHE_DIR = BASE / "cache"
@@ -535,13 +586,9 @@ def update_hosts(cfg, dry_run=False):
     concurrency = int(hcfg.get("concurrency") or 16)
     drop_github520 = bool(gcfg.get("enabled", True))
 
-    # 1) 先清理旧条目，避免旧 hosts 干扰系统 DNS 解析
+    # 1) 读取现有 hosts 块（探测期间不改 hosts，避免出现解析真空）
     text0 = read_hosts_text(path)
     old_map = parse_old_block(text0)
-    if not dry_run:
-        cleaned = clean_hosts_text(text0, managed, drop_github520=drop_github520)
-        write_hosts_file(path, cleaned, backup_dir, backup=True)
-        flush_dns()
 
     # 2) 收集候选 IP
     candidates = {d: set() for d in domains}
@@ -672,7 +719,7 @@ def update_hosts(cfg, dry_run=False):
     if not dry_run:
         text = read_hosts_text(path)
         cleaned = clean_hosts_text(text, managed, drop_github520=drop_github520)
-        write_hosts_file(path, build_final_hosts(cleaned, entries), backup_dir, backup=False)
+        write_hosts_file(path, build_final_hosts(cleaned, entries), backup_dir, backup=True)
         flush_dns()
         save_state(chosen, entries)
 
@@ -1068,6 +1115,91 @@ async def _try_upstream(ip, out_bytes, total_timeout=6.0):
         raise
 
 
+async def _acquire_upstream(req_host, out_bytes):
+    """获取一个可用上游：首选上次成功节点，失败则其余节点并发竞速；全失败时刷新池子再试一轮。"""
+    for attempt in range(2):
+        pool = list(EXTRA_UPSTREAMS.get(req_host) or UPSTREAMS)
+        if not pool:
+            continue
+        preferred = PREFERRED_UPSTREAM.get(req_host)
+        order = ([preferred] if preferred in pool else []) + [ip for ip in pool if ip != preferred]
+        got = None
+        if order:
+            try:
+                r, w, resp = await _try_upstream(order[0], out_bytes, total_timeout=4.0)
+                got = (order[0], r, w, resp)
+            except Exception:
+                got = None
+        if got is None and len(order) > 1:
+            task_map = {}
+            for ip in order[1:]:
+                t = asyncio.create_task(_try_upstream(ip, out_bytes, total_timeout=8.0))
+                task_map[t] = ip
+            try:
+                pending = set(task_map)
+                while pending and got is None:
+                    done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=9)
+                    if not done:
+                        break
+                    for t in done:
+                        if t.cancelled():
+                            continue
+                        try:
+                            r, w, resp = t.result()
+                        except Exception:
+                            continue
+                        if got is None:
+                            got = (task_map[t], r, w, resp)
+                        else:
+                            try:
+                                w.close()
+                            except Exception:
+                                pass
+            finally:
+                for t in task_map:
+                    if not t.done():
+                        t.cancel()
+        if got is not None:
+            PREFERRED_UPSTREAM[req_host] = got[0]
+            return got
+        # 全部失败：刷新上游池（重新探测候选），再试一轮
+        if attempt == 0:
+            try:
+                await asyncio.to_thread(retune_proxy_domain, CFG, req_host)
+            except Exception:
+                pass
+    return None
+
+
+async def read_resp_body(reader, headers, method, status_line):
+    no_body = method == b"HEAD" or status_line.split(b" ")[1] in (b"204", b"304")
+    if no_body:
+        return b""
+    te = headers.get("transfer-encoding", "").lower()
+    if "chunked" in te:
+        data = await reader.read(65536)
+        while not chunked_complete(data):
+            c = await reader.read(65536)
+            if not c:
+                break
+            data += c
+        return data
+    cl = headers.get("content-length")
+    if cl:
+        try:
+            n = int(cl)
+        except ValueError:
+            n = 0
+        data = b""
+        while len(data) < n:
+            c = await reader.read(n - len(data))
+            if not c:
+                break
+            data += c
+        return data
+    return await reader.read()
+
+
 async def handle_client(client_reader, client_writer):
     up_writer = None
     try:
@@ -1104,87 +1236,28 @@ async def handle_client(client_reader, client_writer):
 
         up_reader = None
         req_host = req_headers.get("host", "").split(":")[0].strip().lower()
-        pool = list(EXTRA_UPSTREAMS.get(req_host) or UPSTREAMS)
-        preferred = PREFERRED_UPSTREAM.get(req_host)
-        order = ([preferred] if preferred in pool else []) + [ip for ip in pool if ip != preferred]
-        got = None
-        out_bytes = bytes(out)
-        # 快路径：先试上次成功的节点
-        if order:
-            try:
-                r, w, resp = await _try_upstream(order[0], out_bytes, total_timeout=4.0)
-                got = (order[0], r, w, resp)
-            except Exception:
-                got = None
-        # 慢路径：其余节点并发竞速，谁先返回响应头用谁
-        if got is None and len(order) > 1:
-            task_map = {}
-            for ip in order[1:]:
-                t = asyncio.create_task(_try_upstream(ip, out_bytes, total_timeout=8.0))
-                task_map[t] = ip
-            try:
-                pending = set(task_map)
-                while pending and got is None:
-                    done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=9)
-                    if not done:
-                        break
-                    for t in done:
-                        if t.cancelled():
-                            continue
-                        try:
-                            r, w, resp = t.result()
-                        except Exception:
-                            continue
-                        if got is None:
-                            got = (task_map[t], r, w, resp)
-                        else:
-                            try:
-                                w.close()
-                            except Exception:
-                                pass
-            finally:
-                for t in task_map:
-                    if not t.done():
-                        t.cancel()
+        got = await _acquire_upstream(req_host, bytes(out))
         if got is None:
+            log("反代 502: %s 上游全部失败" % req_host)
             client_writer.write(
                 b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             )
             await client_writer.drain()
             return
         up_ip, up_reader, up_writer, resp = got
-        if PREFERRED_UPSTREAM.get(req_host) != up_ip:
-            PREFERRED_UPSTREAM[req_host] = up_ip
         status_line, resp_headers, raw_resp_lines = resp
 
-        no_body = method == b"HEAD" or status_line.split(b" ")[1] in (b"204", b"304")
-        resp_body = b""
-        if not no_body:
-            te = resp_headers.get("transfer-encoding", "").lower()
-            if "chunked" in te:
-                data = await up_reader.read(65536)
-                while not chunked_complete(data):
-                    c = await up_reader.read(65536)
-                    if not c:
-                        break
-                    data += c
-                resp_body = data
-            else:
-                cl = resp_headers.get("content-length")
-                if cl:
-                    try:
-                        n = int(cl)
-                    except ValueError:
-                        n = 0
-                    data = b""
-                    while len(data) < n:
-                        c = await up_reader.read(n - len(data))
-                        if not c:
-                            break
-                        data += c
-                    resp_body = data
-                else:
-                    resp_body = await up_reader.read()
+        try:
+            resp_body = await asyncio.wait_for(
+                read_resp_body(up_reader, resp_headers, method, status_line), timeout=45
+            )
+        except asyncio.TimeoutError:
+            log("反代 504: %s 读取响应体超时" % req_host)
+            client_writer.write(
+                b"HTTP/1.1 504 Gateway Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            await client_writer.drain()
+            return
 
         w = bytearray()
         w += status_line
