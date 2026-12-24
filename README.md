@@ -27,6 +27,7 @@
 - **GitHub 及分域名优选**：`github.com`、`api.github.com`、`gist.github.com`、`codeload.github.com`、`avatars` / `objects` / `raw` 等 39 个域名统一优选；`raw.githubusercontent.com` 同属 SNI 阻断，自动接入反代
 - **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份到 `hosts_backup/`，不触碰其他条目
 - **本地仪表盘**：连接状态、测速结果、配置项、日志一屏查看，支持按钮触发「重新调优 / 重启服务 / 开关开机自启」
+- **异常自动调优**：连接检测发现某项异常时，自动只对对应域名重新调优（hosts 域名重新测速选优，反代域名重新探测上游），单域名 90 秒冷却避免反复触发
 - **开机自启 & 定时刷新**：计划任务最高权限运行（不弹 UAC），每 6 小时自动重新调优
 - **自签 CA**：仅用于本地反代域名，私钥在本机生成、不入库
 
@@ -107,6 +108,8 @@ python steam_tool.py [参数]
 - **日志**：最近 200 行日志，按级别着色
 - **操作**：重新调优（重新测速选优并写 hosts）、重启服务、刷新
 
+接口 `POST /api/retune` 支持可选 JSON 体 `{"domain": "store.steampowered.com"}`，只对单个域名重新调优（仪表盘自动调优走的同一套逻辑）。
+
 页面为单文件、零外部依赖、系统字体，每 4 秒轮询一次，标签页不可见时自动暂停。
 
 ## 配置说明
@@ -116,6 +119,7 @@ python steam_tool.py [参数]
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `autostart` | `true` | 开机自启开关（登录时由计划任务启动） |
+| `auto_retune` | `true` | 连接检测异常时自动对对应域名重新调优 |
 | `proxy.enabled` | `true` | 是否启用本地反代 |
 | `proxy.listen_host` / `listen_port` | `127.0.0.1` / `443` | 反代监听地址，需保持 443 才能接管域名 |
 | `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com` | 走本地反代的域名 |

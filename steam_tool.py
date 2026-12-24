@@ -58,6 +58,7 @@ DASH_HTML_PATH = BASE / "dashboard.html"
 
 DEFAULT_CONFIG = {
     "autostart": True,
+    "auto_retune": True,
     "proxy": {
         "enabled": True,
         "listen_host": "127.0.0.1",
@@ -1238,6 +1239,7 @@ def run_checks():
                 out[key] = r
         CHECK_CACHE["data"] = out
         CHECK_CACHE["ts"] = now
+        _maybe_auto_retune(out)
         return out
 
 
@@ -1339,6 +1341,188 @@ def set_autostart(enabled):
     return cfg
 
 
+# ---------------------------------------------------------------------------
+# 异常自动调优：连接检测失败时，只对出问题的域名重新调优
+# ---------------------------------------------------------------------------
+
+CHECK_TO_DOMAIN = {
+    "steam_community": "steamcommunity.com",
+    "steam_workshop": "steamcommunity.com",
+    "steam_store": "store.steampowered.com",
+    "github": "github.com",
+    "raw_github": "raw.githubusercontent.com",
+}
+AUTO_COOLDOWN = 90.0
+AUTO_LOCK = threading.Lock()
+AUTO_STATE = {"cooldown": {}}
+
+
+def probe_no_sni(ip, domain, timeout=4):
+    """无 SNI 直连上游，发 HEAD 请求测活，返回延迟 ms 或 None。"""
+    t0 = time.perf_counter()
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((ip, 443), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=None) as ss:
+                req = ("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker\r\nConnection: close\r\n\r\n" % domain)
+                ss.sendall(req.encode("ascii"))
+                data = ss.recv(64)
+                if data.startswith(b"HTTP/"):
+                    return round((time.perf_counter() - t0) * 1000)
+    except Exception:
+        pass
+    return None
+
+
+def retune_proxy_domain(cfg, domain):
+    """反代域名异常：探测其上游池，把可用节点排到前面（立即对后续连接生效）。"""
+    pool = list(EXTRA_UPSTREAMS.get(domain) or UPSTREAMS)
+    scored = []
+    for ip in pool:
+        ms = probe_no_sni(ip, domain)
+        if ms is not None:
+            scored.append((ms, ip))
+    scored.sort()
+    working = [ip for ms, ip in scored]
+    if working:
+        rest = [ip for ip in pool if ip not in working]
+        new_pool = working + rest
+        if domain in EXTRA_UPSTREAMS:
+            EXTRA_UPSTREAMS[domain] = new_pool
+        else:
+            UPSTREAMS[:] = new_pool
+    return working
+
+
+def retune_hosts_domain(cfg, domain):
+    """单个 hosts 域名重新测速选优，更新 hosts 标记块与 state.json。返回 (ip, ms) 或 None。"""
+    hcfg = cfg.get("hosts") or {}
+    gcfg = cfg.get("github") or {}
+    timeout = float(hcfg.get("timeout") or 1.2)
+    cands = set(system_dns(domain))
+    for _ in range(2):
+        cands |= doh_query(domain)
+    for urls in (hcfg.get("github_hosts_urls") or [], gcfg.get("github520_urls") or []):
+        if urls:
+            try:
+                cands |= github_hosts(urls).get(domain, set())
+            except Exception:
+                pass
+    if not cands:
+        return None
+    arr = []
+    for ip in cands:
+        p = tcp_probe(ip, 443, max(timeout, 2.5))
+        if p is not None:
+            arr.append((p[0], p[1], ip))
+    arr.sort(key=lambda x: (-x[0], x[1]))
+    pick = None
+    for cnt, med, ip in arr[:5]:
+        if https_ok(ip, domain, timeout=6):
+            pick = (ip, med)
+            break
+    if pick is None and arr:
+        pick = (arr[0][2], arr[0][1])
+    if pick is None:
+        return None
+    apply_domain_ip(cfg, domain, pick[0], pick[1])
+    return pick
+
+
+def apply_domain_ip(cfg, domain, ip, ms):
+    """只替换 hosts 标记块里该域名的 IP，并同步 state.json。"""
+    pcfg = cfg.get("proxy") or {}
+    hcfg = cfg.get("hosts") or {}
+    gcfg = cfg.get("github") or {}
+    path = hosts_path(cfg)
+    backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
+    text = read_hosts_text(path)
+    entries = []
+    if HOSTS_BEGIN in text:
+        blk = text[text.find(HOSTS_BEGIN):]
+        end = blk.find(HOSTS_END)
+        if end > 0:
+            blk = blk[:end]
+        for ln in blk.splitlines():
+            parts = ln.split()
+            if len(parts) >= 2 and (valid_public_ip(parts[0]) or parts[0] == "127.0.0.1"):
+                entries.append((parts[0], parts[1].lower()))
+    new_entries = []
+    replaced = False
+    for e_ip, e_dom in entries:
+        if e_dom == domain:
+            new_entries.append((ip, domain))
+            replaced = True
+        else:
+            new_entries.append((e_ip, e_dom))
+    if not replaced:
+        new_entries.append((ip, domain))
+    managed = set(d for _, d in new_entries)
+    managed |= set(d.lower() for d in (pcfg.get("community_hosts") or []))
+    managed |= set(d.lower() for d in (hcfg.get("domains") or []))
+    managed |= set(d.lower() for d in (gcfg.get("domains") or []))
+    cleaned = clean_hosts_text(text, managed, drop_github520=bool(gcfg.get("enabled", True)))
+    write_hosts_file(path, build_final_hosts(cleaned, new_entries), backup_dir, backup=True)
+    flush_dns()
+    state = read_state()
+    chosen = state.get("chosen") or {}
+    chosen[domain] = {"ip": ip, "ms": round(float(ms))}
+    state["chosen"] = chosen
+    state["entries"] = [{"ip": i, "domain": d} for i, d in new_entries]
+    state["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _maybe_auto_retune(checks):
+    if not CFG.get("auto_retune", True):
+        return
+    if DASH_STATE["retune_running"]:
+        return
+    now = time.time()
+    for key, c in checks.items():
+        if c.get("ok"):
+            continue
+        domain = CHECK_TO_DOMAIN.get(key)
+        if not domain:
+            continue
+        if now - AUTO_STATE["cooldown"].get(domain, 0) < AUTO_COOLDOWN:
+            continue
+        AUTO_STATE["cooldown"][domain] = now
+        threading.Thread(target=_auto_retune_worker, args=(domain,), daemon=True).start()
+
+
+def _auto_retune_worker(domain):
+    with AUTO_LOCK:
+        try:
+            cfg = load_config()
+            pcfg = cfg.get("proxy") or {}
+            is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
+            if is_proxy:
+                log("自动调优: %s 异常，重新探测反代上游" % domain)
+                ok = retune_proxy_domain(cfg, domain)
+                if ok:
+                    log("自动调优: %s 完成，可用上游 %d 个" % (domain, len(ok)))
+                else:
+                    log("自动调优: %s 反代上游全部不可用" % domain)
+            else:
+                log("自动调优: %s 异常，重新测速选优" % domain)
+                res = retune_hosts_domain(cfg, domain)
+                if res:
+                    log("自动调优: %s -> %s (%d ms)" % (domain, res[0], res[1]))
+                else:
+                    log("自动调优: %s 未找到可用 IP" % domain)
+        except Exception as e:
+            log("自动调优失败 %s: %s" % (domain, e))
+        finally:
+            with CHECK_LOCK:
+                CHECK_CACHE["ts"] = 0.0
+
+
 async def _do_retune():
     try:
         log("仪表盘: 开始重新调优")
@@ -1353,6 +1537,35 @@ async def _do_retune():
         log("仪表盘: 重新调优失败: %s" % e)
     finally:
         DASH_STATE["retune_running"] = False
+        with CHECK_LOCK:
+            CHECK_CACHE["ts"] = 0.0
+
+
+async def _do_retune_domain(domain):
+    try:
+        log("仪表盘: 开始单独调优 %s" % domain)
+        cfg = load_config()
+        CFG.clear()
+        CFG.update(cfg)
+        pcfg = cfg.get("proxy") or {}
+        is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
+        if is_proxy:
+            ok = await asyncio.to_thread(retune_proxy_domain, cfg, domain)
+            log("仪表盘: %s 反代上游探测完成，可用 %d 个" % (domain, len(ok)))
+        else:
+            res = await asyncio.to_thread(retune_hosts_domain, cfg, domain)
+            if res:
+                log("仪表盘: %s -> %s (%d ms)" % (domain, res[0], res[1]))
+            else:
+                log("仪表盘: %s 未找到可用 IP" % domain)
+        DASH_STATE["retune_last"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception as e:
+        DASH_STATE["retune_error"] = str(e)[:200]
+        log("仪表盘: 单独调优 %s 失败: %s" % (domain, e))
+    finally:
+        DASH_STATE["retune_running"] = False
+        with CHECK_LOCK:
+            CHECK_CACHE["ts"] = 0.0
 
 
 async def _restart_service():
@@ -1437,14 +1650,23 @@ async def dashboard_handler(reader, writer):
             return
 
         if method == "POST" and path == "/api/retune":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            domain = (data.get("domain") or "").strip().lower()
             if DASH_STATE["retune_running"]:
                 await send("409 Conflict", json.dumps({"ok": False, "running": True, "message": "调优正在进行中"}))
                 return
             DASH_STATE["retune_running"] = True
             DASH_STATE["retune_started"] = time.time()
             DASH_STATE["retune_error"] = ""
-            asyncio.create_task(_do_retune())
-            await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优"}))
+            if domain:
+                asyncio.create_task(_do_retune_domain(domain))
+                await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优 %s" % domain}))
+            else:
+                asyncio.create_task(_do_retune())
+                await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优"}))
             return
 
         if method == "POST" and path == "/api/restart":
