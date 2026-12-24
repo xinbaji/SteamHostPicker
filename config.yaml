@@ -20,6 +20,7 @@ proxy:
     - steamcommunity.com
     - www.steamcommunity.com
     - raw.githubusercontent.com
+    - store.steampowered.com
   # 按域名指定上游 IP 池（同样被 SNI 阻断的域名用；其余走上面的 upstream_ips）
   extra_hosts:
     raw.githubusercontent.com:
@@ -27,6 +28,15 @@ proxy:
       - 185.199.110.133
       - 185.199.108.133
       - 185.199.109.133
+    store.steampowered.com:
+      - 23.77.15.30
+      - 184.28.184.117
+      - 23.15.142.182
+      - 23.2.86.121
+      - 23.222.206.106
+      - 23.197.226.96
+      - 184.29.46.118
+      - 23.201.103.62
   # 无 SNI 直连的上游 Akamai 节点（备选池，按顺序尝试；失败会自动尝试测速得到的其他节点）
   upstream_ips:
     - 23.33.126.183
@@ -41,7 +51,6 @@ hosts:
   enabled: true
   # 参与测速优选的域名（商店 / API / 静态 CDN；社区域名走反代，不在此列）
   domains:
-    - store.steampowered.com
     - api.steampowered.com
     - help.steampowered.com
     - login.steampowered.com

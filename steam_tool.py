@@ -63,10 +63,14 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "listen_host": "127.0.0.1",
         "listen_port": 443,
-        "community_hosts": ["steamcommunity.com", "www.steamcommunity.com", "raw.githubusercontent.com"],
+        "community_hosts": ["steamcommunity.com", "www.steamcommunity.com", "raw.githubusercontent.com", "store.steampowered.com"],
         "extra_hosts": {
             "raw.githubusercontent.com": [
                 "185.199.111.133", "185.199.110.133", "185.199.108.133", "185.199.109.133",
+            ],
+            "store.steampowered.com": [
+                "23.77.15.30", "184.28.184.117", "23.15.142.182", "23.2.86.121",
+                "23.222.206.106", "23.197.226.96", "184.29.46.118", "23.201.103.62",
             ],
         },
         "upstream_ips": [
@@ -77,7 +81,6 @@ DEFAULT_CONFIG = {
     "hosts": {
         "enabled": True,
         "domains": [
-            "store.steampowered.com",
             "api.steampowered.com",
             "help.steampowered.com",
             "login.steampowered.com",
@@ -1037,6 +1040,34 @@ async def read_response(reader):
     return status_line, headers, raw_lines
 
 
+PREFERRED_UPSTREAM = {}
+
+
+async def _try_upstream(ip, out_bytes, total_timeout=6.0):
+    """尝试一个上游：建连、发请求、读到响应头。成功返回 (reader, writer, resp)，否则抛异常。"""
+    reader = writer = None
+    try:
+        async def _do():
+            nonlocal reader, writer
+            reader, writer = await asyncio.open_connection(ip, 443, ssl=UPSTREAM_CTX, server_hostname=None)
+            writer.write(out_bytes)
+            await writer.drain()
+            resp = await read_response(reader)
+            if resp is None:
+                raise RuntimeError("empty response")
+            return resp
+
+        resp = await asyncio.wait_for(_do(), timeout=total_timeout)
+        return reader, writer, resp
+    except BaseException:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        raise
+
+
 async def handle_client(client_reader, client_writer):
     up_writer = None
     try:
@@ -1073,34 +1104,57 @@ async def handle_client(client_reader, client_writer):
 
         up_reader = None
         req_host = req_headers.get("host", "").split(":")[0].strip().lower()
-        pool = EXTRA_UPSTREAMS.get(req_host) or UPSTREAMS
-        for ip in pool:
+        pool = list(EXTRA_UPSTREAMS.get(req_host) or UPSTREAMS)
+        preferred = PREFERRED_UPSTREAM.get(req_host)
+        order = ([preferred] if preferred in pool else []) + [ip for ip in pool if ip != preferred]
+        got = None
+        out_bytes = bytes(out)
+        # 快路径：先试上次成功的节点
+        if order:
             try:
-                up_reader, up_writer = await asyncio.wait_for(
-                    asyncio.open_connection(ip, 443, ssl=UPSTREAM_CTX, server_hostname=None),
-                    timeout=5,
-                )
-                break
+                r, w, resp = await _try_upstream(order[0], out_bytes, total_timeout=4.0)
+                got = (order[0], r, w, resp)
             except Exception:
-                up_writer = None
-                continue
-        if up_writer is None:
+                got = None
+        # 慢路径：其余节点并发竞速，谁先返回响应头用谁
+        if got is None and len(order) > 1:
+            task_map = {}
+            for ip in order[1:]:
+                t = asyncio.create_task(_try_upstream(ip, out_bytes, total_timeout=8.0))
+                task_map[t] = ip
+            try:
+                pending = set(task_map)
+                while pending and got is None:
+                    done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=9)
+                    if not done:
+                        break
+                    for t in done:
+                        if t.cancelled():
+                            continue
+                        try:
+                            r, w, resp = t.result()
+                        except Exception:
+                            continue
+                        if got is None:
+                            got = (task_map[t], r, w, resp)
+                        else:
+                            try:
+                                w.close()
+                            except Exception:
+                                pass
+            finally:
+                for t in task_map:
+                    if not t.done():
+                        t.cancel()
+        if got is None:
             client_writer.write(
                 b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             )
             await client_writer.drain()
             return
-
-        up_writer.write(out)
-        await up_writer.drain()
-
-        resp = await read_response(up_reader)
-        if resp is None:
-            client_writer.write(
-                b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-            )
-            await client_writer.drain()
-            return
+        up_ip, up_reader, up_writer, resp = got
+        if PREFERRED_UPSTREAM.get(req_host) != up_ip:
+            PREFERRED_UPSTREAM[req_host] = up_ip
         status_line, resp_headers, raw_resp_lines = resp
 
         no_body = method == b"HEAD" or status_line.split(b" ")[1] in (b"204", b"304")
@@ -1352,7 +1406,7 @@ CHECK_TO_DOMAIN = {
     "github": "github.com",
     "raw_github": "raw.githubusercontent.com",
 }
-AUTO_COOLDOWN = 90.0
+AUTO_COOLDOWN = 45.0
 AUTO_LOCK = threading.Lock()
 AUTO_STATE = {"cooldown": {}}
 
@@ -1377,17 +1431,35 @@ def probe_no_sni(ip, domain, timeout=4):
 
 
 def retune_proxy_domain(cfg, domain):
-    """反代域名异常：探测其上游池，把可用节点排到前面（立即对后续连接生效）。"""
-    pool = list(EXTRA_UPSTREAMS.get(domain) or UPSTREAMS)
+    """反代域名异常：刷新候选（DoH / 系统 DNS + 现有池），并发探测无 SNI 上游，把可用节点排到前面。"""
+    base_pool = list(EXTRA_UPSTREAMS.get(domain) or UPSTREAMS)
+    cands = set(base_pool)
+    for _ in range(2):
+        try:
+            cands |= doh_query(domain)
+        except Exception:
+            pass
+    try:
+        cands |= system_dns(domain)
+    except Exception:
+        pass
+    cands = [ip for ip in cands if valid_public_ip(ip)]
     scored = []
-    for ip in pool:
-        ms = probe_no_sni(ip, domain)
-        if ms is not None:
-            scored.append((ms, ip))
+    if cands:
+        with ThreadPoolExecutor(max_workers=min(8, len(cands))) as ex:
+            futs = {ex.submit(probe_no_sni, ip, domain): ip for ip in cands}
+            for fut in as_completed(futs):
+                ip = futs[fut]
+                try:
+                    ms = fut.result()
+                except Exception:
+                    ms = None
+                if ms is not None:
+                    scored.append((ms, ip))
     scored.sort()
     working = [ip for ms, ip in scored]
     if working:
-        rest = [ip for ip in pool if ip not in working]
+        rest = [ip for ip in base_pool if ip not in working]
         new_pool = working + rest
         if domain in EXTRA_UPSTREAMS:
             EXTRA_UPSTREAMS[domain] = new_pool
@@ -1740,6 +1812,11 @@ async def async_main(cfg):
     tasks = []
     if hours > 0:
         tasks.append(asyncio.create_task(refresh_loop(cfg, hours)))
+    for dom in (pcfg.get("extra_hosts") or {}):
+        try:
+            tasks.append(asyncio.create_task(asyncio.to_thread(retune_proxy_domain, cfg, dom.lower())))
+        except Exception:
+            pass
     try:
         async with server:
             await server.serve_forever()

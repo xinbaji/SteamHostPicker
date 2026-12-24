@@ -23,7 +23,7 @@
 
 - **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），带本地缓存与镜像回退，数据源限流或不可达时自动降级
 - **测速选优**：对每个候选 IP 做 3 次 TCP 443 探测（至少成功 2 次，取中位数），再对前 3 名做 TLS 证书校验，为每个域名挑出延迟最低的可用节点
-- **Steam 社区 / 创意工坊本地反代**：解决 `steamcommunity.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游
+- **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速（优先上次可用节点，失败时其余节点并行竞争），单节点失效自动切换
 - **GitHub 及分域名优选**：`github.com`、`api.github.com`、`gist.github.com`、`codeload.github.com`、`avatars` / `objects` / `raw` 等 39 个域名统一优选；`raw.githubusercontent.com` 同属 SNI 阻断，自动接入反代
 - **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份到 `hosts_backup/`，不触碰其他条目
 - **本地仪表盘**：连接状态、测速结果、配置项、日志一屏查看，支持按钮触发「重新调优 / 重启服务 / 开关开机自启」
@@ -37,7 +37,7 @@
 flowchart LR
     S[Steam 客户端] -->|hosts: steamcommunity.com → 127.0.0.1| P[本地反代 127.0.0.1:443]
     P -->|无 SNI + Host 头| A[Akamai / GitHub 上游]
-    S -->|hosts: 优选 IP| B[Steam 商店 / API / CDN]
+    S -->|hosts: 优选 IP| B[Steam API / CDN]
     S -->|hosts: 优选 IP| C[GitHub 及分域名]
     T[测速选优] -->|启动 / 每 6 小时 / 手动| H[hosts 标记块]
 ```
@@ -48,8 +48,8 @@ flowchart LR
 
 | 域名 | 方式 | 原因 |
 |---|---|---|
-| Steam 商店 / API / CDN、GitHub 各分域名 | hosts 写优选 IP | 没有被 SNI 阻断，只受节点质量影响 |
-| `steamcommunity.com`、`raw.githubusercontent.com` | hosts 指向 `127.0.0.1`，由本地反代转发 | 被 SNI 阻断，需要反代在本地终止 TLS 后重发请求 |
+| Steam API / CDN、GitHub 各分域名 | hosts 写优选 IP | 没有被 SNI 阻断，只受节点质量影响 |
+| `steamcommunity.com`、`store.steampowered.com`、`raw.githubusercontent.com` | hosts 指向 `127.0.0.1`，由本地反代转发 | 被 SNI 阻断或节点不稳定，需要反代在本地终止 TLS 后重发请求 |
 
 反代向上游发起连接时**不发送 SNI**、只带 `Host` 请求头，上游按 Host 路由，实测返回正常。本地自签 CA 仅用于为这些域名签发服务器证书。
 
@@ -122,11 +122,11 @@ python steam_tool.py [参数]
 | `auto_retune` | `true` | 连接检测异常时自动对对应域名重新调优 |
 | `proxy.enabled` | `true` | 是否启用本地反代 |
 | `proxy.listen_host` / `listen_port` | `127.0.0.1` / `443` | 反代监听地址，需保持 443 才能接管域名 |
-| `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com` | 走本地反代的域名 |
+| `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com`、`store.steampowered.com` | 走本地反代的域名 |
 | `proxy.upstream_ips` | 6 个 Akamai 节点 | 社区反代上游池，按顺序尝试 |
-| `proxy.extra_hosts` | `raw.githubusercontent.com` → 4 个 GitHub IP | 按域名指定专属上游 |
+| `proxy.extra_hosts` | `raw.githubusercontent.com` → 4 个 GitHub IP；`store.steampowered.com` → 8 个 Akamai IP | 按域名指定专属上游池（并发竞速，自动刷新候选） |
 | `hosts.enabled` | `true` | 是否自动优选 Steam hosts |
-| `hosts.domains` | 17 个域名 | 参与测速优选的 Steam 域名 |
+| `hosts.domains` | 16 个域名 | 参与测速优选的 Steam 域名 |
 | `hosts.sources` | `doh` / `system_dns` / `github_hosts` | 候选 IP 来源开关 |
 | `hosts.timeout` / `concurrency` | `1.2` / `16` | 单次探测超时（秒）/ 并发数 |
 | `hosts.refresh_hours` | `6` | 定时刷新间隔（小时，`0` 关闭） |
