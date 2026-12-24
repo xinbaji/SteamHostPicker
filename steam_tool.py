@@ -65,7 +65,7 @@ DEFAULT_CONFIG = {
         "community_hosts": ["steamcommunity.com", "www.steamcommunity.com", "raw.githubusercontent.com"],
         "extra_hosts": {
             "raw.githubusercontent.com": [
-                "185.199.108.133", "185.199.109.133", "185.199.111.133", "185.199.110.133",
+                "185.199.111.133", "185.199.110.133", "185.199.108.133", "185.199.109.133",
             ],
         },
         "upstream_ips": [
@@ -348,8 +348,8 @@ def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
     return result
 
 
-def tcp_latency(ip, port=443, timeout=1.2, tries=3):
-    """3 次 TCP 连接，至少成功 2 次才计入，取中位数延迟。"""
+def tcp_probe(ip, port=443, timeout=1.2, tries=3):
+    """3 次 TCP 连接，至少成功 2 次才计入，返回 (成功次数, 中位延迟 ms)。"""
     vals = []
     for _ in range(tries):
         t0 = time.perf_counter()
@@ -362,17 +362,24 @@ def tcp_latency(ip, port=443, timeout=1.2, tries=3):
     if len(vals) < 2:
         return None
     vals.sort()
-    return vals[len(vals) // 2]
+    return len(vals), vals[len(vals) // 2]
 
 
-def tls_ok(ip, domain, timeout=4):
-    ctx = ssl.create_default_context()
-    try:
-        with socket.create_connection((ip, 443), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=domain):
-                return True
-    except Exception:
-        return False
+def https_ok(ip, domain, timeout=5, tries=2):
+    """TLS 握手后实际发 HEAD 请求，连续 tries 次都收到 HTTP 响应才算该节点可用。"""
+    for _ in range(tries):
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((ip, 443), timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=domain) as ss:
+                    req = ("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker\r\nConnection: close\r\n\r\n" % domain)
+                    ss.sendall(req.encode("ascii"))
+                    data = ss.recv(64)
+                    if not data.startswith(b"HTTP/"):
+                        return False
+        except Exception:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -541,13 +548,14 @@ def update_hosts(cfg, dry_run=False):
                 candidates[d] |= system_dns(d)
         if sources.get("doh", True) and dom_list:
             with ThreadPoolExecutor(max_workers=min(8, len(dom_list))) as ex:
-                futs = {ex.submit(doh_query, d): d for d in dom_list}
-                for fut in as_completed(futs):
-                    d = futs[fut]
-                    try:
-                        candidates[d] |= fut.result()
-                    except Exception:
-                        pass
+                for _round in range(2):
+                    futs = {ex.submit(doh_query, d): d for d in dom_list}
+                    for fut in as_completed(futs):
+                        d = futs[fut]
+                        try:
+                            candidates[d] |= fut.result()
+                        except Exception:
+                            pass
 
     collect(steam_domains, hcfg.get("sources") or {})
     collect(github_domains, gcfg.get("sources") or {})
@@ -565,12 +573,12 @@ def update_hosts(cfg, dry_run=False):
             for d in domains:
                 candidates[d] |= gh2.get(d, set())
 
-    # 3) TCP 443 并发测速
+    # 3) TCP 443 并发测速（3 次探测，记录成功次数与中位延迟）
     lat = {}
     pairs = [(d, ip) for d in domains for ip in candidates[d]]
     if pairs:
         with ThreadPoolExecutor(max_workers=concurrency) as ex:
-            futs = {ex.submit(tcp_latency, ip, 443, timeout): (d, ip) for d, ip in pairs}
+            futs = {ex.submit(tcp_probe, ip, 443, timeout): (d, ip) for d, ip in pairs}
             for fut in as_completed(futs):
                 d, ip = futs[fut]
                 try:
@@ -580,45 +588,46 @@ def update_hosts(cfg, dry_run=False):
                 if v is not None:
                     lat[(d, ip)] = v
 
-    # 4) 每个域名取延迟最低的前 3 个做 TLS 校验
+    # 4) 每个域名按「成功次数优先、延迟其次」排序，取前 5 个做 HTTPS 实测（连续两次 HEAD 通过才可用）
     shortlist = {}
     for d in domains:
-        arr = sorted((v, ip) for (dd, ip), v in lat.items() if dd == d)
-        shortlist[d] = arr[:3]
+        arr = [(cnt, med, ip) for (dd, ip), (cnt, med) in lat.items() if dd == d]
+        arr.sort(key=lambda x: (-x[0], x[1]))
+        shortlist[d] = arr[:5]
 
-    tls_cache = {}
+    https_cache = {}
     if shortlist:
         with ThreadPoolExecutor(max_workers=concurrency) as ex:
             futs = {}
             for d, arr in shortlist.items():
-                for v, ip in arr:
-                    futs[ex.submit(tls_ok, ip, d)] = (d, ip)
+                for cnt, med, ip in arr:
+                    futs[ex.submit(https_ok, ip, d)] = (d, ip)
             for fut in as_completed(futs):
                 key = futs[fut]
                 try:
-                    tls_cache[key] = fut.result()
+                    https_cache[key] = fut.result()
                 except Exception:
-                    tls_cache[key] = False
+                    https_cache[key] = False
 
     chosen = {}
     for d in domains:
         arr = shortlist[d]
         pick = None
-        for v, ip in arr:
-            if tls_cache.get((d, ip)):
-                pick = (ip, v)
+        for cnt, med, ip in arr:
+            if https_cache.get((d, ip)):
+                pick = (ip, med)
                 break
         if pick is None and arr:
-            pick = (arr[0][1], arr[0][0])
+            pick = (arr[0][2], arr[0][1])
         if pick:
             chosen[d] = pick
 
     # 兜底：本次测速全失败的域名，沿用上次 hosts 块里仍可用的 IP
     for d in domains:
         if d not in chosen and d in old_map:
-            v = tcp_latency(old_map[d], 443, timeout)
-            if v is not None:
-                chosen[d] = (old_map[d], v)
+            p = tcp_probe(old_map[d], 443, timeout)
+            if p is not None:
+                chosen[d] = (old_map[d], p[1])
 
     # 兜底 2：仍无结果的域名，多轮重查 DoH 并放宽超时补测
     missing = [d for d in domains if d not in chosen]
@@ -630,16 +639,16 @@ def update_hosts(cfg, dry_run=False):
                 cands |= doh_query(d)
             arr = []
             for ip in cands:
-                v = tcp_latency(ip, 443, max(timeout, 4.0))
-                if v is not None:
-                    arr.append((v, ip))
-            arr.sort()
-            for v, ip in arr[:3]:
-                if tls_ok(ip, d, timeout=8):
-                    chosen[d] = (ip, v)
+                p = tcp_probe(ip, 443, max(timeout, 4.0))
+                if p is not None:
+                    arr.append((p[0], p[1], ip))
+            arr.sort(key=lambda x: (-x[0], x[1]))
+            for cnt, med, ip in arr[:5]:
+                if https_ok(ip, d, timeout=8):
+                    chosen[d] = (ip, med)
                     break
             if d not in chosen and arr:
-                chosen[d] = (arr[0][1], arr[0][0])
+                chosen[d] = (arr[0][2], arr[0][1])
             if d not in chosen:
                 log("警告: %s 无可用 IP，将回退系统 DNS" % d)
 
@@ -1068,7 +1077,7 @@ async def handle_client(client_reader, client_writer):
             try:
                 up_reader, up_writer = await asyncio.wait_for(
                     asyncio.open_connection(ip, 443, ssl=UPSTREAM_CTX, server_hostname=None),
-                    timeout=8,
+                    timeout=5,
                 )
                 break
             except Exception:
