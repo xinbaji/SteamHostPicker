@@ -21,7 +21,7 @@
 
 ## 功能特性
 
-- **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），经 ghproxy 镜像优先拉取、jsdelivr / hellogithub 回退，带 6 小时本地缓存；所有加速分组（含 Docker / GOG / Ubisoft）走同一套候选来源与选优流程
+- **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），直连 `raw.githubusercontent.com` 拉取（失败回退 jsdelivr），带 6 小时本地缓存；所有加速分组（含 Docker / GOG / Ubisoft）走同一套候选来源与选优流程
 - **测速选优**：候选查询、TCP 探测、HTTPS 校验全部并发执行；TCP 按 IP 去重后 3 次探测（至少成功 2 次、取中位延迟），再按排名并发做 HTTPS HEAD 实测，为每个域名挑出真正可用的节点
 - **加速开关（分组管理）**：Steam、GitHub、Docker、GOG、Ubisoft 五组独立开关，默认 Steam / GitHub 开启，Docker / GOG / Ubisoft 关闭；开启时**只对该分组新增域名测速调优**，关闭即只从 hosts 移除，不动其他分组
 - **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速，响应体流式转发（低内存、低延迟）
@@ -65,7 +65,7 @@ flowchart LR
 
 **方式一：下载 Release（推荐）**
 
-从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.0.zip`，解压后：
+从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.1.zip`，解压后：
 
 1. 双击 `start.cmd`（首次会弹 UAC 请求管理员权限，完成写入 hosts、注册开机自启）
 2. 双击 `dashboard.cmd` 打开仪表盘
@@ -162,7 +162,7 @@ python steam_tool.py [参数]
 | `acceleration.github.enabled` | `true` | GitHub 加速（40 个域名） |
 | `acceleration.docker.enabled` | `false` | Docker 加速（8 个域名） |
 | `acceleration.gog.enabled` | `false` | GOG 加速（8 个域名） |
-| `acceleration.ubisoft.enabled` | `false` | Ubisoft 加速（3 个域名） |
+| `acceleration.ubisoft.enabled` | `false` | Ubisoft 加速（2 个域名） |
 | `dashboard.enabled` / `host` / `port` | `true` / `127.0.0.1` / `8765` | 仪表盘开关、监听地址（固定 `127.0.0.1`）与端口（可改，重启生效） |
 | `dashboard.alias` | `""` | 自定义访问域名（如 `steamhost.com`），自动写入 hosts 指向 `127.0.0.1` |
 | `log_file` | `logs/steamhostpicker.log` | 日志文件路径 |
@@ -215,7 +215,7 @@ hosts_backup/   # hosts 修改前备份
 <details>
 <summary><b>为什么不再出现 api.github.com 403 rate limit exceeded？</b></summary>
 
-数据源改经 `ghproxy.mirror.skybyte.me` 镜像直连拉取（失败回退 jsdelivr / hellogithub / raw），不再请求带匿名限额的 `api.github.com`；镜像偶发不可用时日志会记录一次拉取失败并自动走下一个源，不影响结果。
+hosts 源改为直连 `raw.githubusercontent.com` 拉取，失败时才回退 jsdelivr，不再请求带匿名限额的 `api.github.com`；仅当所有源都失败时日志才记一条「所有镜像不可用」，单个源偶发 5xx 会自动重试一次并静默切换。
 </details>
 
 <details>
@@ -248,7 +248,7 @@ hosts_backup/   # hosts 修改前备份
 <details>
 <summary><b>数据源来自哪里？</b></summary>
 
-候选 IP 来自：系统 DNS（直连公共 DNS 服务器）、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（经 `ghproxy.mirror.skybyte.me` 镜像，jsdelivr 回退）、[GitHub520](https://github.com/521xueweihan/GitHub520)（经 ghproxy / `raw.hellogithub.com` / jsdelivr）。所有加速分组（Steam、GitHub、Docker、GOG、Ubisoft）都走同一套候选与测速流程，优选结果完全由本机实测决定。
+候选 IP 来自：系统 DNS（直连公共 DNS 服务器）、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（直连 raw，失败回退 jsdelivr）、[GitHub520](https://github.com/521xueweihan/GitHub520)（直连 raw，失败回退 jsdelivr）。所有加速分组（Steam、GitHub、Docker、GOG、Ubisoft）都走同一套候选与测速流程，优选结果完全由本机实测决定。
 </details>
 
 ## 安全与隐私
@@ -261,7 +261,6 @@ hosts_backup/   # hosts 修改前备份
 
 - [SteamHostSync](https://github.com/Clov614/SteamHostSync) 提供 Steam / GitHub / Docker / GOG / Ubisoft hosts 候选
 - [GitHub520](https://github.com/521xueweihan/GitHub520) 提供 GitHub hosts 候选
-- [ghproxy.mirror.skybyte.me](https://ghproxy.mirror.skybyte.me/) 提供 GitHub 文件镜像加速
 - 阿里云 / 腾讯云提供的公共 DoH 服务
 - [OpenSSL](https://www.openssl.org/)（内置二进制，Apache-2.0 许可）
 

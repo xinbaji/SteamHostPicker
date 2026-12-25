@@ -138,19 +138,16 @@ GOG_DOMAINS = [
 ]
 
 UBISOFT_DOMAINS = [
-    "static1.cdn.ubi.com",
     "static2.cdn.ubi.com",
     "static3.cdn.ubi.com",
 ]
 
 _SHS_RAW = "https://raw.githubusercontent.com/Clov614/SteamHostSync/main/"
-_SHS_GH = "https://ghproxy.mirror.skybyte.me/" + _SHS_RAW
 _GH520_RAW = "https://raw.githubusercontent.com/521xueweihan/GitHub520/main/hosts"
-_GH520_GH = "https://ghproxy.mirror.skybyte.me/" + _GH520_RAW
 
 
 def _shs_urls(name):
-    return [_SHS_GH + name, "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/" + name]
+    return [_SHS_RAW + name, "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/" + name]
 
 
 DEFAULT_CONFIG = {
@@ -193,8 +190,7 @@ DEFAULT_CONFIG = {
             "enabled": True,
             "domains": GITHUB_DOMAINS,
             "urls": [
-                _GH520_GH,
-                "https://raw.hellogithub.com/hosts",
+                _GH520_RAW,
                 "https://fastly.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts",
             ],
         },
@@ -438,8 +434,8 @@ def _cache_path(url):
     return CACHE_DIR / (hashlib.sha1(url.encode("utf-8")).hexdigest() + ".txt")
 
 
-def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600):
-    """拉取一个 hosts 源文本；带本地缓存，失败时回退旧缓存。"""
+def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600, log_fail=True):
+    """拉取一个 hosts 源文本；带本地缓存，5xx 自动重试一次，失败时回退旧缓存。"""
     cp = _cache_path(url)
     if cp.exists():
         try:
@@ -447,24 +443,34 @@ def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600):
                 return cp.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             pass
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "steam-tool", "Accept": "application/vnd.github+json"})
-        with _OPENER.open(req, timeout=timeout) as r:
-            raw = r.read()
-        if url.startswith("https://api.github.com/") and "/contents/" in url:
-            j = json.loads(raw.decode("utf-8", "ignore"))
-            text = base64.b64decode(j.get("content", "")).decode("utf-8", "ignore")
-        else:
-            text = raw.decode("utf-8", "ignore")
-        if text.strip():
-            try:
-                CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                cp.write_text(text, encoding="utf-8")
-            except Exception:
-                pass
-            return text
-    except Exception as e:
-        log("拉取 hosts 源失败 %s: %s" % (url, e))
+    last_err = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "steam-tool", "Accept": "application/vnd.github+json"})
+            with _OPENER.open(req, timeout=timeout) as r:
+                raw = r.read()
+            if url.startswith("https://api.github.com/") and "/contents/" in url:
+                j = json.loads(raw.decode("utf-8", "ignore"))
+                text = base64.b64decode(j.get("content", "")).decode("utf-8", "ignore")
+            else:
+                text = raw.decode("utf-8", "ignore")
+            if text.strip():
+                try:
+                    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    cp.write_text(text, encoding="utf-8")
+                except Exception:
+                    pass
+                return text
+            last_err = "empty response"
+        except Exception as e:
+            last_err = e
+            msg = str(e)
+            if attempt == 0 and any(c in msg for c in ("502", "503", "504")):
+                time.sleep(0.5)
+                continue
+            break
+    if log_fail and last_err is not None:
+        log("拉取 hosts 源失败 %s: %s" % (url, last_err))
     if cp.exists():
         try:
             log("使用缓存 hosts 源: %s" % url)
@@ -475,10 +481,13 @@ def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600):
 
 
 def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
-    """各 URL 互为镜像：第一个成功拉到的源即返回，避免多余请求与限流。"""
-    for url in urls or []:
-        text = fetch_hosts_source(url, timeout, cache_ttl)
+    """各 URL 互为镜像：第一个成功拉到的源即返回；全部镜像都失败时才记一条日志。"""
+    urls = list(urls or [])
+    failed = 0
+    for url in urls:
+        text = fetch_hosts_source(url, timeout, cache_ttl, log_fail=False)
         if not text:
+            failed += 1
             continue
         result = {}
         for line in text.splitlines():
@@ -490,6 +499,9 @@ def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
                 result.setdefault(parts[1].lower(), set()).add(parts[0])
         if result:
             return result
+        failed += 1
+    if urls and failed == len(urls):
+        log("拉取 hosts 源失败（所有镜像不可用）: %s" % ", ".join(u.rsplit("/", 1)[-1] for u in urls[:2]))
     return {}
 
 
@@ -1577,7 +1589,7 @@ BASE_CHECK_TARGETS = [
 GROUP_CHECKS = {
     "docker": [("docker_hub", "Docker Hub", "hub.docker.com", "/")],
     "gog": [("gog", "GOG", "www.gog.com", "/")],
-    "ubisoft": [("ubisoft", "Ubisoft", "static1.cdn.ubi.com", "/")],
+    "ubisoft": [("ubisoft", "Ubisoft", "static2.cdn.ubi.com", "/")],
 }
 
 
@@ -1627,7 +1639,8 @@ def _http_head(host, path, timeout=10):
         if data.startswith(b"HTTP/"):
             parts = data.split(b" ", 2)
             code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-            return {"ok": 200 <= code < 400, "code": code, "ms": ms, "error": ""}
+            # 收到 HTTP 响应即说明连接与 TLS 正常（CDN 根路径返回 403/404 属正常）
+            return {"ok": 0 < code < 500, "code": code, "ms": ms, "error": ""}
         return {"ok": False, "code": 0, "ms": ms, "error": "no response"}
     except Exception as e:
         return {"ok": False, "code": 0, "ms": round((time.perf_counter() - t0) * 1000), "error": str(e)[:100]}
@@ -1769,7 +1782,7 @@ CHECK_TO_DOMAIN = {
     "raw_github": "raw.githubusercontent.com",
     "docker_hub": "hub.docker.com",
     "gog": "www.gog.com",
-    "ubisoft": "static1.cdn.ubi.com",
+    "ubisoft": "static2.cdn.ubi.com",
 }
 AUTO_COOLDOWN = 45.0
 AUTO_LOCK = threading.Lock()
