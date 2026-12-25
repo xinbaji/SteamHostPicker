@@ -32,7 +32,6 @@ import sys
 import threading
 import time
 import urllib.request
-import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -43,10 +42,10 @@ except ImportError:
 
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "config.json"
-LEGACY_CONFIG_PATH = BASE / "config.yaml"
-LEGACY_STATE_PATH = BASE / "state.json"
 TASK_NAME = "SteamCommunityTool"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CFG = {}
+HOSTS_LOCK = threading.RLock()
 
 HOSTS_BEGIN = "# >>> SteamTool BEGIN (managed by steam_tool.py) >>>"
 HOSTS_END = "# <<< SteamTool END <<<"
@@ -144,11 +143,14 @@ UBISOFT_DOMAINS = [
     "static3.cdn.ubi.com",
 ]
 
-_SHS = "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/"
+_SHS_RAW = "https://raw.githubusercontent.com/Clov614/SteamHostSync/main/"
+_SHS_GH = "https://ghproxy.mirror.skybyte.me/" + _SHS_RAW
+_GH520_RAW = "https://raw.githubusercontent.com/521xueweihan/GitHub520/main/hosts"
+_GH520_GH = "https://ghproxy.mirror.skybyte.me/" + _GH520_RAW
 
 
 def _shs_urls(name):
-    return [_SHS + name, "https://api.github.com/repos/Clov614/SteamHostSync/contents/" + name]
+    return [_SHS_GH + name, "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/" + name]
 
 
 DEFAULT_CONFIG = {
@@ -176,7 +178,7 @@ DEFAULT_CONFIG = {
     "hosts": {
         "sources": {"doh": True, "system_dns": True, "github_hosts": True},
         "timeout": 1.2,
-        "concurrency": 16,
+        "concurrency": 64,
         "refresh_hours": 6,
         "backup_dir": "hosts_backup",
         "hosts_file": "",
@@ -191,6 +193,7 @@ DEFAULT_CONFIG = {
             "enabled": True,
             "domains": GITHUB_DOMAINS,
             "urls": [
+                _GH520_GH,
                 "https://raw.hellogithub.com/hosts",
                 "https://fastly.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts",
             ],
@@ -215,6 +218,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "host": "127.0.0.1",
         "port": 8765,
+        "alias": "",
     },
     "log_file": "logs/steamhostpicker.log",
     "state": {"updated_at": "", "chosen": {}, "entries": []},
@@ -225,6 +229,23 @@ DEFAULT_CONFIG = {
 # 日志
 # ---------------------------------------------------------------------------
 
+LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _rotate_log():
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+            old = LOG_PATH.with_name(LOG_PATH.name + ".old")
+            try:
+                if old.exists():
+                    old.unlink()
+            except Exception:
+                pass
+            LOG_PATH.replace(old)
+    except Exception:
+        pass
+
+
 def log(msg):
     line = "[%s] %s" % (datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), msg)
     try:
@@ -233,6 +254,7 @@ def log(msg):
         pass
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_log()
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
@@ -253,37 +275,6 @@ def _merge(base, override):
     return out
 
 
-def _migrate_legacy():
-    """把旧版 config.yaml + state.json 合并成新的 config.json 结构。"""
-    out = {}
-    if LEGACY_CONFIG_PATH.exists():
-        try:
-            import yaml
-            old = yaml.safe_load(LEGACY_CONFIG_PATH.read_text(encoding="utf-8")) or {}
-            if isinstance(old, dict):
-                for k in ("autostart", "auto_retune", "proxy", "dashboard"):
-                    if k in old:
-                        out[k] = old[k]
-                h = old.get("hosts") or {}
-                if isinstance(h, dict):
-                    out["hosts"] = {k: v for k, v in h.items() if k not in ("enabled", "domains")}
-                    out["acceleration"] = {"steam": {"enabled": bool(h.get("enabled", True)), "domains": h.get("domains") or []}}
-                g = old.get("github") or {}
-                if isinstance(g, dict):
-                    acc = out.setdefault("acceleration", {})
-                    acc["github"] = {"enabled": bool(g.get("enabled", True)), "domains": g.get("domains") or []}
-                    if g.get("github520_urls"):
-                        acc["github"]["urls"] = g.get("github520_urls")
-        except Exception:
-            pass
-    if LEGACY_STATE_PATH.exists():
-        try:
-            out["state"] = json.loads(LEGACY_STATE_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return out
-
-
 def save_config(cfg):
     try:
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -293,22 +284,17 @@ def save_config(cfg):
 
 
 def load_config():
-    if CONFIG_PATH.exists():
+    existed = CONFIG_PATH.exists()
+    raw = {}
+    if existed:
         try:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
         except Exception:
             raw = {}
-        return _merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
-    migrated = _migrate_legacy()
-    cfg = _merge(DEFAULT_CONFIG, migrated)
-    save_config(cfg)
-    for p in (LEGACY_CONFIG_PATH, LEGACY_STATE_PATH):
-        try:
-            if p.exists():
-                p.unlink()
-        except Exception:
-            pass
-    log("已生成 config.json" + ("（由旧配置迁移）" if migrated else ""))
+    cfg = _merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
+    if not existed:
+        save_config(cfg)
+        log("已生成 config.json")
     return cfg
 
 
@@ -489,11 +475,12 @@ def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600):
 
 
 def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
-    result = {}
+    """各 URL 互为镜像：第一个成功拉到的源即返回，避免多余请求与限流。"""
     for url in urls or []:
         text = fetch_hosts_source(url, timeout, cache_ttl)
         if not text:
             continue
+        result = {}
         for line in text.splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
@@ -501,17 +488,23 @@ def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
             parts = line.split()
             if len(parts) >= 2 and valid_public_ip(parts[0]):
                 result.setdefault(parts[1].lower(), set()).add(parts[0])
-    return result
+        if result:
+            return result
+    return {}
 
 
 def tcp_probe(ip, port=443, timeout=1.2, tries=3):
-    """3 次 TCP 连接，至少成功 2 次才计入，返回 (成功次数, 中位延迟 ms)。"""
+    """3 次 TCP 连接，至少成功 2 次才计入，返回 (成功次数, 中位延迟 ms)。被拒绝/不可达时快速失败。"""
     vals = []
     for _ in range(tries):
         t0 = time.perf_counter()
         try:
             with socket.create_connection((ip, port), timeout=timeout):
                 pass
+        except socket.timeout:
+            continue
+        except OSError:
+            return None
         except Exception:
             continue
         vals.append((time.perf_counter() - t0) * 1000.0)
@@ -521,11 +514,22 @@ def tcp_probe(ip, port=443, timeout=1.2, tries=3):
     return len(vals), vals[len(vals) // 2]
 
 
-def https_ok(ip, domain, timeout=5, tries=2):
-    """TLS 握手后实际发 HEAD 请求，连续 tries 次都收到 HTTP 响应才算该节点可用。"""
+_VERIFY_CTX = None
+
+
+def _verify_ctx():
+    """全局复用 TLS 校验/探测 context，避免每次握手都重建并加载证书库。"""
+    global _VERIFY_CTX
+    if _VERIFY_CTX is None:
+        _VERIFY_CTX = ssl.create_default_context()
+    return _VERIFY_CTX
+
+
+def https_ok(ip, domain, timeout=3.0, tries=1):
+    """TLS 握手后发 HEAD 请求，收到 HTTP 响应才算可用。"""
+    ctx = _verify_ctx()
     for _ in range(tries):
         try:
-            ctx = ssl.create_default_context()
             with socket.create_connection((ip, 443), timeout=timeout) as sock:
                 with ctx.wrap_socket(sock, server_hostname=domain) as ss:
                     req = ("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker\r\nConnection: close\r\n\r\n" % domain)
@@ -634,6 +638,12 @@ def write_hosts_file(path, text, backup_dir=None, backup=True):
             n += 1
         try:
             shutil.copy2(path, dst)
+            baks = sorted(backup_dir.glob("hosts-*.bak"), key=lambda p: p.stat().st_mtime)
+            for old in baks[:-20]:
+                try:
+                    old.unlink()
+                except Exception:
+                    pass
         except Exception:
             pass
     path.write_text(text.replace("\n", "\r\n"), encoding="utf-8", newline="")
@@ -649,29 +659,15 @@ def flush_dns():
         pass
 
 
-def save_state(chosen, entries):
-    try:
-        cfg = load_config()
-        state = {
-            "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "chosen": {d: {"ip": ip, "ms": round(float(ms))} for d, (ip, ms) in chosen.items()},
-            "entries": [{"ip": ip, "domain": d} for ip, d in entries],
-        }
-        cfg["state"] = state
-        save_config(cfg)
-        CFG["state"] = state
-    except Exception:
-        pass
-
-
 def read_state():
+    st = CFG.get("state")
+    if isinstance(st, dict):
+        return st
     try:
         if CONFIG_PATH.exists():
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and isinstance(raw.get("state"), dict):
                 return raw["state"]
-        if LEGACY_STATE_PATH.exists():
-            return json.loads(LEGACY_STATE_PATH.read_text(encoding="utf-8"))
     except Exception:
         pass
     return {}
@@ -705,165 +701,278 @@ def _all_group_domains(cfg):
     return out
 
 
-def update_hosts(cfg, dry_run=False):
-    """自动获取候选 IP -> 测速 -> 选优 -> 写入 hosts 标记块。返回 (chosen, entries)。"""
-    hcfg = cfg.get("hosts") or {}
+def _alias(cfg):
+    a = str(((cfg.get("dashboard") or {}).get("alias") or "")).strip().lower()
+    if not a or a in ("127.0.0.1", "localhost"):
+        return ""
+    return a
+
+
+def _managed_domains(cfg):
+    m = set(_all_group_domains(cfg))
+    m |= set(d.lower() for d in ((cfg.get("proxy") or {}).get("community_hosts") or []))
+    al = _alias(cfg)
+    if al:
+        m.add(al)
+    return m
+
+
+def _prune_chosen(cfg, chosen):
+    keep = set()
+    for _n, lst, _u in _enabled_groups(cfg):
+        keep.update(lst)
+    return {d: v for d, v in (chosen or {}).items()
+            if d in keep and isinstance(v, dict) and v.get("ip")}
+
+
+def build_entries(cfg, chosen):
+    """根据配置 + chosen 生成 hosts 条目（反代指向 127.0.0.1、仪表盘别名、各启用分组优选 IP）。"""
     pcfg = cfg.get("proxy") or {}
-    groups = _enabled_groups(cfg)
+    community = [d.lower() for d in (pcfg.get("community_hosts") or [])]
+    entries = []
+    seen = set()
+    if pcfg.get("enabled", True):
+        for d in community:
+            entries.append(("127.0.0.1", d))
+            seen.add(d)
+    al = _alias(cfg)
+    if al and al not in seen:
+        entries.append(("127.0.0.1", al))
+        seen.add(al)
+    community_set = set(community)
+    for _n, lst, _u in _enabled_groups(cfg):
+        for d in lst:
+            if d in seen or d in community_set:
+                continue
+            c = chosen.get(d)
+            if isinstance(c, dict) and c.get("ip"):
+                entries.append((c["ip"], d))
+                seen.add(d)
+    return entries
+
+
+def apply_hosts(cfg, chosen, dry_run=False):
+    """根据配置与 chosen 重建 hosts 标记块，写盘并同步 state；内容未变化则不写盘。"""
+    if dry_run:
+        return build_entries(cfg, _prune_chosen(cfg, chosen))
+    with HOSTS_LOCK:
+        # 重新读取最新配置，避免长耗时测速期间的设置变更被旧配置覆盖
+        latest = load_config()
+        chosen = _prune_chosen(latest, chosen)
+        entries = build_entries(latest, chosen)
+        hcfg = latest.get("hosts") or {}
+        path = hosts_path(latest)
+        backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
+        text = read_hosts_text(path)
+        cleaned = clean_hosts_text(text, _managed_domains(latest), drop_github520=True)
+        new_text = build_final_hosts(cleaned, entries)
+        if new_text != text:
+            write_hosts_file(path, new_text, backup_dir, backup=True)
+            flush_dns()
+        state = {
+            "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "chosen": chosen,
+            "entries": [{"ip": ip, "domain": d} for ip, d in entries],
+        }
+        latest["state"] = state
+        save_config(latest)
+        CFG.clear()
+        CFG.update(latest)
+    return entries
+
+
+def _collect_candidates(cfg, groups):
+    """并发收集候选：系统 DNS + DoH + 各分组 hosts 源（三者同时进行）。"""
+    hcfg = cfg.get("hosts") or {}
+    sources = hcfg.get("sources") or {}
+    concurrency = max(4, min(int(hcfg.get("concurrency") or 32), 64))
+    use_sys = bool(sources.get("system_dns", True))
+    use_doh = bool(sources.get("doh", True))
     domains = []
     for _n, lst, _u in groups:
         for d in lst:
             if d not in domains:
                 domains.append(d)
-    community = [d.lower() for d in (pcfg.get("community_hosts") or [])]
-    managed = set(domains) | set(community) | _all_group_domains(cfg)
-    path = hosts_path(cfg)
-    backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
-    timeout = float(hcfg.get("timeout") or 1.2)
-    concurrency = int(hcfg.get("concurrency") or 16)
-    drop_github520 = True
-    try:
-        drop_github520 = bool(((cfg.get("acceleration") or {}).get("github") or {}).get("enabled", True))
-    except Exception:
-        pass
-
-    # 1) 读取现有 hosts 块（探测期间不改 hosts，避免出现解析真空）
-    text0 = read_hosts_text(path)
-    old_map = parse_old_block(text0)
-
-    # 2) 收集候选 IP
     candidates = {d: set() for d in domains}
-    sources = hcfg.get("sources") or {}
 
-    def collect(dom_list):
-        if sources.get("system_dns", True):
-            for d in dom_list:
-                candidates[d] |= system_dns(d)
-        if sources.get("doh", True) and dom_list:
-            with ThreadPoolExecutor(max_workers=min(8, len(dom_list))) as ex:
-                for _round in range(2):
-                    futs = {ex.submit(doh_query, d): d for d in dom_list}
-                    for fut in as_completed(futs):
-                        d = futs[fut]
-                        try:
-                            candidates[d] |= fut.result()
-                        except Exception:
-                            pass
+    def dns_work(d):
+        ips = set()
+        if use_sys:
+            try:
+                ips |= system_dns(d)
+            except Exception:
+                pass
+        if use_doh:
+            try:
+                ips |= doh_query(d)
+            except Exception:
+                pass
+        return ips
 
-    for _n, lst, _u in groups:
-        collect(lst)
-
+    url_domains = {}
     if sources.get("github_hosts", True):
         for _n, lst, urls in groups:
-            if not urls:
-                continue
+            for u in urls or []:
+                url_domains.setdefault(u, set()).update(lst)
+
+    with ThreadPoolExecutor(max_workers=concurrency) as ex:
+        dns_futs = {ex.submit(dns_work, d): d for d in domains} if (use_sys or use_doh) else {}
+        src_futs = {ex.submit(github_hosts, [u]): doms for u, doms in url_domains.items()}
+        for fut in as_completed(dns_futs):
+            d = dns_futs[fut]
             try:
-                gh = github_hosts(urls)
+                candidates[d] |= fut.result()
+            except Exception:
+                pass
+        for fut in as_completed(src_futs):
+            doms = src_futs[fut]
+            try:
+                gh = fut.result()
             except Exception:
                 gh = {}
-            for d in lst:
-                candidates[d] |= gh.get(d, set())
+            for d in doms:
+                if d in candidates:
+                    candidates[d] |= gh.get(d, set())
+    return candidates
 
-    # 3) TCP 443 并发测速（3 次探测，记录成功次数与中位延迟）
-    lat = {}
-    pairs = [(d, ip) for d in domains for ip in candidates[d]]
-    if pairs:
-        with ThreadPoolExecutor(max_workers=concurrency) as ex:
-            futs = {ex.submit(tcp_probe, ip, 443, timeout): (d, ip) for d, ip in pairs}
-            for fut in as_completed(futs):
-                d, ip = futs[fut]
-                try:
-                    v = fut.result()
-                except Exception:
-                    v = None
-                if v is not None:
-                    lat[(d, ip)] = v
 
-    # 4) 每个域名按「成功次数优先、延迟其次」排序，取前 5 个做 HTTPS 实测（连续两次 HEAD 通过才可用）
-    shortlist = {}
-    for d in domains:
-        arr = [(cnt, med, ip) for (dd, ip), (cnt, med) in lat.items() if dd == d]
-        arr.sort(key=lambda x: (-x[0], x[1]))
-        shortlist[d] = arr[:5]
-
-    https_cache = {}
-    if shortlist:
-        with ThreadPoolExecutor(max_workers=concurrency) as ex:
-            futs = {}
-            for d, arr in shortlist.items():
-                for cnt, med, ip in arr:
-                    futs[ex.submit(https_ok, ip, d)] = (d, ip)
-            for fut in as_completed(futs):
-                key = futs[fut]
-                try:
-                    https_cache[key] = fut.result()
-                except Exception:
-                    https_cache[key] = False
-
+def _pick_best(cfg, domains, candidates, timeout=None):
+    """TCP 按 IP 去重测速 -> 每域名按成功次数/延迟排序 -> 按域名并发顺序做 TLS 校验，首个通过即选定。"""
+    hcfg = cfg.get("hosts") or {}
+    base_timeout = float(hcfg.get("timeout") or 1.2)
+    timeout = base_timeout if timeout is None else timeout
+    concurrency = max(1, min(int(hcfg.get("concurrency") or 32), 64))
     chosen = {}
+    ips = set()
     for d in domains:
-        arr = shortlist[d]
-        pick = None
-        for cnt, med, ip in arr:
-            if https_cache.get((d, ip)):
-                pick = (ip, med)
-                break
-        if pick is None and arr:
-            pick = (arr[0][2], arr[0][1])
-        if pick:
-            chosen[d] = pick
-
-    # 兜底：本次测速全失败的域名，沿用上次 hosts 块里仍可用的 IP
-    for d in domains:
-        if d not in chosen and d in old_map:
-            p = tcp_probe(old_map[d], 443, timeout)
-            if p is not None:
-                chosen[d] = (old_map[d], p[1])
-
-    # 兜底 2：仍无结果的域名，多轮重查 DoH 并放宽超时补测
-    missing = [d for d in domains if d not in chosen]
-    if missing:
-        log("补测域名: %s" % ", ".join(missing))
-        for d in missing:
-            cands = set(candidates[d]) | system_dns(d)
-            for _ in range(3):
-                cands |= doh_query(d)
-            arr = []
-            for ip in cands:
-                p = tcp_probe(ip, 443, max(timeout, 4.0))
+        ips |= candidates.get(d, set())
+    ip_lat = {}
+    if ips:
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(ips))) as ex:
+            futs = {ex.submit(tcp_probe, ip, 443, timeout): ip for ip in ips}
+            for fut in as_completed(futs):
+                ip = futs[fut]
+                try:
+                    p = fut.result()
+                except Exception:
+                    p = None
                 if p is not None:
-                    arr.append((p[0], p[1], ip))
-            arr.sort(key=lambda x: (-x[0], x[1]))
-            for cnt, med, ip in arr[:5]:
-                if https_ok(ip, d, timeout=8):
-                    chosen[d] = (ip, med)
-                    break
-            if d not in chosen and arr:
-                chosen[d] = (arr[0][2], arr[0][1])
-            if d not in chosen:
-                log("警告: %s 无可用 IP，将回退系统 DNS" % d)
-
-    # 5) 组装条目
-    entries = []
-    community_set = set(community)
-    if pcfg.get("enabled", True):
-        for d in community:
-            entries.append(("127.0.0.1", d))
+                    ip_lat[ip] = p
+    shortlists = {}
     for d in domains:
-        if d in community_set:
+        arr = []
+        for ip in candidates.get(d, set()):
+            p = ip_lat.get(ip)
+            if p is not None:
+                arr.append((p[0], p[1], ip))
+        arr.sort(key=lambda x: (-x[0], x[1]))
+        shortlists[d] = arr[:4]
+
+    # 全部候选并发做 HTTPS 校验，每个域名取排名最靠前的可用节点（避免逐个重试串行等待）
+    tasks = []
+    for d in domains:
+        for rank, (_cnt, med, ip) in enumerate(shortlists.get(d) or []):
+            tasks.append((d, rank, med, ip))
+    best = {}
+    if tasks:
+        with ThreadPoolExecutor(max_workers=min(concurrency, len(tasks))) as ex:
+            futs = {ex.submit(https_ok, ip, d, 3.0): (d, rank, med, ip) for d, rank, med, ip in tasks}
+            for fut in as_completed(futs):
+                d, rank, med, ip = futs[fut]
+                try:
+                    ok = fut.result()
+                except Exception:
+                    ok = False
+                if ok:
+                    cur = best.get(d)
+                    if cur is None or rank < cur[0]:
+                        best[d] = (rank, ip, med)
+    for d in domains:
+        b = best.get(d)
+        if b:
+            chosen[d] = (b[1], b[2])
+        elif shortlists.get(d):
+            arr = shortlists[d]
+            chosen[d] = (arr[0][2], arr[0][1])
+    return chosen
+
+
+def _select_groups(cfg, groups):
+    if not groups:
+        return {}
+    domains = []
+    for _n, lst, _u in groups:
+        for d in lst:
+            if d not in domains:
+                domains.append(d)
+    candidates = _collect_candidates(cfg, groups)
+    chosen = _pick_best(cfg, domains, candidates)
+
+    # 兜底：仍无结果的域名，并入旧 hosts / 旧 state 的 IP，多轮补查 DoH 并放宽超时
+    missing = [d for d in domains if d not in chosen]
+    if not missing:
+        return chosen
+    log("补测域名: %s" % ", ".join(missing))
+    hcfg = cfg.get("hosts") or {}
+    timeout = max(float(hcfg.get("timeout") or 1.2), 3.0)
+    old = parse_old_block(read_hosts_text(hosts_path(cfg)))
+    st_chosen = (cfg.get("state") or {}).get("chosen") or {}
+    for d in missing:
+        cands = set(candidates.get(d) or ())
+        if old.get(d):
+            cands.add(old[d])
+        oc = st_chosen.get(d)
+        if isinstance(oc, dict) and oc.get("ip"):
+            cands.add(oc["ip"])
+        try:
+            cands |= system_dns(d)
+        except Exception:
+            pass
+        for _ in range(3):
+            try:
+                cands |= doh_query(d)
+            except Exception:
+                pass
+        if not cands:
+            log("警告: %s 无可用 IP，将回退系统 DNS" % d)
             continue
-        if d in chosen:
-            entries.append((chosen[d][0], d))
+        arr = []
+        for ip in cands:
+            p = tcp_probe(ip, 443, timeout)
+            if p is not None:
+                arr.append((p[0], p[1], ip))
+        arr.sort(key=lambda x: (-x[0], x[1]))
+        for _cnt, med, ip in arr[:5]:
+            if https_ok(ip, d, timeout=8):
+                chosen[d] = (ip, med)
+                break
+        if d not in chosen and arr:
+            chosen[d] = (arr[0][2], arr[0][1])
+        if d not in chosen:
+            log("警告: %s 无可用 IP，将回退系统 DNS" % d)
+    return chosen
 
-    # 6) 写最终 hosts
-    if not dry_run:
-        text = read_hosts_text(path)
-        cleaned = clean_hosts_text(text, managed, drop_github520=drop_github520)
-        write_hosts_file(path, build_final_hosts(cleaned, entries), backup_dir, backup=True)
-        flush_dns()
-        save_state(chosen, entries)
 
-    return chosen, entries
+def update_hosts(cfg, dry_run=False, only_groups=None):
+    """自动获取候选 IP -> 测速 -> 选优 -> 重建 hosts 标记块。返回 (chosen_new, entries)。
+
+    only_groups: 仅测速这些分组（增量），其它已启用分组的已有结果保留。
+    """
+    groups = _enabled_groups(cfg)
+    if only_groups:
+        og = set(only_groups)
+        groups = [g for g in groups if g[0] in og]
+    chosen_new = _select_groups(cfg, groups)
+    prev = {}
+    st = cfg.get("state") or {}
+    for d, v in (st.get("chosen") or {}).items():
+        if isinstance(v, dict) and v.get("ip"):
+            prev[d] = {"ip": v.get("ip"), "ms": v.get("ms", 0)}
+    for d, (ip, ms) in chosen_new.items():
+        prev[d] = {"ip": ip, "ms": round(float(ms))}
+    entries = apply_hosts(cfg, prev, dry_run=dry_run)
+    return chosen_new, entries
+
 
 
 def print_result(chosen):
@@ -984,20 +1093,29 @@ def _cert_thumbprint(pem_path):
     return hashlib.sha1(_cert_der(pem_path)).hexdigest().upper()
 
 
+_CA_CACHE = {"ts": 0.0, "val": False}
+
+
 def ca_trusted():
-    """直接查注册表判断 CA 是否已在受信任根，不起 PowerShell。"""
+    """直接查注册表判断 CA 是否已在受信任根，结果缓存 30 秒。"""
+    now = time.time()
+    if now - _CA_CACHE["ts"] < 30:
+        return _CA_CACHE["val"]
     ca = BASE / "certs" / "ca.crt"
-    if not ca.exists() or winreg is None:
-        return False
-    tp = _cert_thumbprint(ca)
-    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            k = winreg.OpenKey(root, r"SOFTWARE\Microsoft\SystemCertificates\Root\Certificates" + "\\" + tp)
-            winreg.CloseKey(k)
-            return True
-        except OSError:
-            continue
-    return False
+    ok = False
+    if ca.exists() and winreg is not None:
+        tp = _cert_thumbprint(ca)
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                k = winreg.OpenKey(root, r"SOFTWARE\Microsoft\SystemCertificates\Root\Certificates" + "\\" + tp)
+                winreg.CloseKey(k)
+                ok = True
+                break
+            except OSError:
+                continue
+    _CA_CACHE["ts"] = now
+    _CA_CACHE["val"] = ok
+    return ok
 
 
 def _add_cert_to_store(der, store_flag):
@@ -1032,6 +1150,7 @@ def install_ca():
     if not ca.exists() or os.name != "nt":
         return False
     der = _cert_der(ca)
+    _CA_CACHE["ts"] = 0.0
     try:
         if _add_cert_to_store(der, 0x20000):  # CERT_SYSTEM_STORE_LOCAL_MACHINE
             return True
@@ -1315,35 +1434,6 @@ async def _acquire_upstream(req_host, out_bytes):
     return None
 
 
-async def read_resp_body(reader, headers, method, status_line):
-    no_body = method == b"HEAD" or status_line.split(b" ")[1] in (b"204", b"304")
-    if no_body:
-        return b""
-    te = headers.get("transfer-encoding", "").lower()
-    if "chunked" in te:
-        data = await reader.read(65536)
-        while not chunked_complete(data):
-            c = await reader.read(65536)
-            if not c:
-                break
-            data += c
-        return data
-    cl = headers.get("content-length")
-    if cl:
-        try:
-            n = int(cl)
-        except ValueError:
-            n = 0
-        data = b""
-        while len(data) < n:
-            c = await reader.read(n - len(data))
-            if not c:
-                break
-            data += c
-        return data
-    return await reader.read()
-
-
 async def handle_client(client_reader, client_writer):
     up_writer = None
     try:
@@ -1391,29 +1481,29 @@ async def handle_client(client_reader, client_writer):
         up_ip, up_reader, up_writer, resp = got
         status_line, resp_headers, raw_resp_lines = resp
 
-        try:
-            resp_body = await asyncio.wait_for(
-                read_resp_body(up_reader, resp_headers, method, status_line), timeout=45
-            )
-        except asyncio.TimeoutError:
-            log("反代 504: %s 读取响应体超时" % req_host)
-            client_writer.write(
-                b"HTTP/1.1 504 Gateway Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-            )
-            await client_writer.drain()
-            return
-
-        w = bytearray()
-        w += status_line
+        out_head = bytearray()
+        out_head += status_line
         for line in raw_resp_lines:
             k = line.partition(b":")[0].strip().lower().decode("latin1")
             if k in HOP_BY_HOP:
                 continue
-            w += line + b"\r\n"
-        w += b"Connection: close\r\n\r\n"
-        w += resp_body
-        client_writer.write(w)
+            out_head += line + b"\r\n"
+        out_head += b"Connection: close\r\n\r\n"
+        client_writer.write(out_head)
         await client_writer.drain()
+
+        # 流式转发响应体：边读边写，内存占用低、首字节更快
+        try:
+            while True:
+                chunk = await asyncio.wait_for(up_reader.read(65536), timeout=45)
+                if not chunk:
+                    break
+                client_writer.write(chunk)
+                await client_writer.drain()
+        except asyncio.TimeoutError:
+            log("反代 504: %s 读取响应体超时" % req_host)
+        except Exception:
+            pass
     except Exception:
         try:
             client_writer.write(
@@ -1435,20 +1525,31 @@ async def handle_client(client_reader, client_writer):
 
 
 async def refresh_loop(cfg, hours):
+    """每 15 秒检查一次是否到期，定时刷新修改后立即生效。"""
+    try:
+        h = float((CFG.get("hosts") or {}).get("refresh_hours", hours))
+    except Exception:
+        h = hours
+    last = time.time()
     while True:
+        await asyncio.sleep(15)
         try:
             h = float((CFG.get("hosts") or {}).get("refresh_hours", hours))
         except Exception:
-            h = hours
-        if not h or h <= 0:
-            await asyncio.sleep(60)
             continue
-        await asyncio.sleep(h * 3600)
+        if not h or h <= 0:
+            last = time.time()
+            continue
+        if time.time() - last < h * 3600:
+            continue
+        last = time.time()
+        if DASH_STATE["retune_running"] or AUTO_STATE["running"]:
+            continue
         log("定时刷新 hosts ...")
         try:
             fresh = load_config()
-            CFG.clear()
-            CFG.update(fresh)
+            if not _enabled_groups(fresh):
+                continue
             chosen, _entries = await asyncio.to_thread(update_hosts, fresh, False)
             log("hosts 已刷新，%d 个域名" % len(chosen))
         except Exception as e:
@@ -1460,13 +1561,12 @@ async def refresh_loop(cfg, hours):
 # ---------------------------------------------------------------------------
 
 START_TS = time.time()
-CFG = {}
-DASH_STATE = {"retune_running": False, "retune_started": 0.0, "retune_last": "", "retune_error": ""}
-CHECK_CACHE = {"ts": 0.0, "data": None}
+DASH_STATE = {"retune_running": False, "retune_pending": 0, "retune_started": 0.0, "retune_last": "", "retune_error": ""}
+CHECK_CACHE = {"ts": 0.0, "data": None, "sig": None}
 CHECK_LOCK = threading.Lock()
 TASK_CACHE = {"ts": 0.0, "ok": False}
 
-CHECK_TARGETS = [
+BASE_CHECK_TARGETS = [
     ("steam_community", "Steam 社区", "steamcommunity.com", "/"),
     ("steam_workshop", "Steam 创意工坊", "steamcommunity.com", "/workshop/"),
     ("steam_store", "Steam 商店", "store.steampowered.com", "/"),
@@ -1474,18 +1574,50 @@ CHECK_TARGETS = [
     ("raw_github", "raw.githubusercontent.com", "raw.githubusercontent.com",
      "/BeyondDimension/SteamTools/master/README.md"),
 ]
+GROUP_CHECKS = {
+    "docker": [("docker_hub", "Docker Hub", "hub.docker.com", "/")],
+    "gog": [("gog", "GOG", "www.gog.com", "/")],
+    "ubisoft": [("ubisoft", "Ubisoft", "static1.cdn.ubi.com", "/")],
+}
+
+
+def _check_targets(cfg):
+    targets = list(BASE_CHECK_TARGETS)
+    acc = cfg.get("acceleration") or {}
+    seen = set(t[0] for t in targets)
+    for g in ("docker", "gog", "ubisoft"):
+        if (acc.get(g) or {}).get("enabled"):
+            for t in GROUP_CHECKS[g]:
+                if t[0] not in seen:
+                    targets.append(t)
+                    seen.add(t[0])
+    return targets
+
+
+_HEAD_CTX = None
+_HEAD_CTX_CA = False
+
+
+def _head_ctx():
+    global _HEAD_CTX, _HEAD_CTX_CA
+    ca = BASE / "certs" / "ca.crt"
+    has_ca = ca.exists()
+    if _HEAD_CTX is None or (has_ca and not _HEAD_CTX_CA):
+        ctx = ssl.create_default_context()
+        if has_ca:
+            try:
+                ctx.load_verify_locations(cafile=str(ca))
+                _HEAD_CTX_CA = True
+            except Exception:
+                pass
+        _HEAD_CTX = ctx
+    return _HEAD_CTX
 
 
 def _http_head(host, path, timeout=10):
     t0 = time.perf_counter()
     try:
-        ctx = ssl.create_default_context()
-        ca = BASE / "certs" / "ca.crt"
-        if ca.exists():
-            try:
-                ctx.load_verify_locations(cafile=str(ca))
-            except Exception:
-                pass
+        ctx = _head_ctx()
         with socket.create_connection((host, 443), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ss:
                 req = ("HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker-Dashboard\r\nConnection: close\r\n\r\n" % (path, host))
@@ -1502,13 +1634,15 @@ def _http_head(host, path, timeout=10):
 
 
 def run_checks():
+    targets = _check_targets(CFG)
+    sig = tuple(t[0] for t in targets)
     with CHECK_LOCK:
         now = time.time()
-        if CHECK_CACHE["data"] and now - CHECK_CACHE["ts"] < 15.0:
+        if CHECK_CACHE["data"] and CHECK_CACHE["sig"] == sig and now - CHECK_CACHE["ts"] < 15.0:
             return CHECK_CACHE["data"]
         out = {}
-        with ThreadPoolExecutor(max_workers=len(CHECK_TARGETS)) as ex:
-            futs = {ex.submit(_http_head, host, path): (key, label, host) for key, label, host, path in CHECK_TARGETS}
+        with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+            futs = {ex.submit(_http_head, host, path): (key, label, host) for key, label, host, path in targets}
             for fut in as_completed(futs):
                 key, label, host = futs[fut]
                 try:
@@ -1520,6 +1654,7 @@ def run_checks():
                 out[key] = r
         CHECK_CACHE["data"] = out
         CHECK_CACHE["ts"] = now
+        CHECK_CACHE["sig"] = sig
         _maybe_auto_retune(out)
         return out
 
@@ -1558,12 +1693,15 @@ def build_status(cfg):
             for d in (g.get("domains") or []):
                 kind_of[str(d).lower()] = name
     community_set = set(d.lower() for d in (pcfg.get("community_hosts") or []))
+    alias = _alias(cfg)
     chosen = state.get("chosen") or {}
     entries = []
     for e in state.get("entries") or []:
         d = (e.get("domain") or "").lower()
         if d in community_set:
             kind = "community"
+        elif alias and d == alias:
+            kind = "alias"
         else:
             kind = kind_of.get(d, "other")
         c = chosen.get(d) or {}
@@ -1590,7 +1728,12 @@ def build_status(cfg):
             "last": DASH_STATE["retune_last"],
             "error": DASH_STATE["retune_error"],
         },
-        "config": cfg,
+        "config": dict(cfg, state={}),
+        "paths": {
+            "backup": str((BASE / ((cfg.get("hosts") or {}).get("backup_dir") or "hosts_backup")).resolve()),
+            "logs": str(LOG_PATH.parent.resolve()),
+            "hosts": str(hosts_path(cfg)),
+        },
     }
 
 
@@ -1624,19 +1767,33 @@ CHECK_TO_DOMAIN = {
     "steam_store": "store.steampowered.com",
     "github": "github.com",
     "raw_github": "raw.githubusercontent.com",
+    "docker_hub": "hub.docker.com",
+    "gog": "www.gog.com",
+    "ubisoft": "static1.cdn.ubi.com",
 }
 AUTO_COOLDOWN = 45.0
 AUTO_LOCK = threading.Lock()
-AUTO_STATE = {"cooldown": {}}
+AUTO_STATE = {"cooldown": {}, "running": False}
+
+
+_NOSNI_CTX = None
+
+
+def _nosni_ctx():
+    global _NOSNI_CTX
+    if _NOSNI_CTX is None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        _NOSNI_CTX = ctx
+    return _NOSNI_CTX
 
 
 def probe_no_sni(ip, domain, timeout=4):
     """无 SNI 直连上游，发 HEAD 请求测活，返回延迟 ms 或 None。"""
     t0 = time.perf_counter()
     try:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx = _nosni_ctx()
         with socket.create_connection((ip, 443), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=None) as ss:
                 req = ("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker\r\nConnection: close\r\n\r\n" % domain)
@@ -1689,95 +1846,41 @@ def retune_proxy_domain(cfg, domain):
 
 def retune_hosts_domain(cfg, domain):
     """单个 hosts 域名重新测速选优，更新 hosts 标记块与 config.json。返回 (ip, ms) 或 None。"""
-    hcfg = cfg.get("hosts") or {}
-    timeout = float(hcfg.get("timeout") or 1.2)
-    cands = set(system_dns(domain))
-    for _ in range(2):
-        cands |= doh_query(domain)
-    for g in (cfg.get("acceleration") or {}).values():
-        if isinstance(g, dict) and g.get("urls"):
-            try:
-                cands |= github_hosts(list(g.get("urls") or [])).get(domain, set())
-            except Exception:
-                pass
-    if not cands:
+    groups = _enabled_groups(cfg)
+    dom_groups = []
+    for g in groups:
+        if domain in g[1]:
+            dom_groups.append((g[0], [domain], g[2]))
+    if not dom_groups:
+        urls = []
+        for g in groups:
+            for u in g[2]:
+                if u not in urls:
+                    urls.append(u)
+        dom_groups = [("_", [domain], urls)]
+    chosen_new = _select_groups(cfg, dom_groups)
+    pick = chosen_new.get(domain)
+    if not pick:
         return None
-    arr = []
-    for ip in cands:
-        p = tcp_probe(ip, 443, max(timeout, 2.5))
-        if p is not None:
-            arr.append((p[0], p[1], ip))
-    arr.sort(key=lambda x: (-x[0], x[1]))
-    pick = None
-    for cnt, med, ip in arr[:5]:
-        if https_ok(ip, domain, timeout=6):
-            pick = (ip, med)
-            break
-    if pick is None and arr:
-        pick = (arr[0][2], arr[0][1])
-    if pick is None:
-        return None
-    apply_domain_ip(cfg, domain, pick[0], pick[1])
-    return pick
+    ip, ms = pick
+    st = {d: dict(v) for d, v in ((cfg.get("state") or {}).get("chosen") or {}).items()
+          if isinstance(v, dict) and v.get("ip")}
+    st[domain] = {"ip": ip, "ms": round(float(ms))}
+    apply_hosts(cfg, st)
+    return (ip, ms)
 
 
 def apply_domain_ip(cfg, domain, ip, ms):
-    """只替换 hosts 标记块里该域名的 IP，并同步 config.json 的 state。"""
-    pcfg = cfg.get("proxy") or {}
-    hcfg = cfg.get("hosts") or {}
-    path = hosts_path(cfg)
-    backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
-    text = read_hosts_text(path)
-    entries = []
-    if HOSTS_BEGIN in text:
-        blk = text[text.find(HOSTS_BEGIN):]
-        end = blk.find(HOSTS_END)
-        if end > 0:
-            blk = blk[:end]
-        for ln in blk.splitlines():
-            parts = ln.split()
-            if len(parts) >= 2 and (valid_public_ip(parts[0]) or parts[0] == "127.0.0.1"):
-                entries.append((parts[0], parts[1].lower()))
-    new_entries = []
-    replaced = False
-    for e_ip, e_dom in entries:
-        if e_dom == domain:
-            new_entries.append((ip, domain))
-            replaced = True
-        else:
-            new_entries.append((e_ip, e_dom))
-    if not replaced:
-        new_entries.append((ip, domain))
-    managed = set(d for _, d in new_entries)
-    managed |= set(d.lower() for d in (pcfg.get("community_hosts") or []))
-    managed |= _all_group_domains(cfg)
-    drop520 = True
-    try:
-        drop520 = bool(((cfg.get("acceleration") or {}).get("github") or {}).get("enabled", True))
-    except Exception:
-        pass
-    cleaned = clean_hosts_text(text, managed, drop_github520=drop520)
-    write_hosts_file(path, build_final_hosts(cleaned, new_entries), backup_dir, backup=True)
-    flush_dns()
-    state = read_state()
-    chosen = state.get("chosen") or {}
-    chosen[domain] = {"ip": ip, "ms": round(float(ms))}
-    state["chosen"] = chosen
-    state["entries"] = [{"ip": i, "domain": d} for i, d in new_entries]
-    state["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        cfg2 = load_config()
-        cfg2["state"] = state
-        save_config(cfg2)
-        CFG["state"] = state
-    except Exception:
-        pass
+    st = {d: dict(v) for d, v in ((cfg.get("state") or {}).get("chosen") or {}).items()
+          if isinstance(v, dict) and v.get("ip")}
+    st[domain] = {"ip": ip, "ms": round(float(ms))}
+    apply_hosts(cfg, st)
 
 
 def _maybe_auto_retune(checks):
     if not CFG.get("auto_retune", True):
         return
-    if DASH_STATE["retune_running"]:
+    if DASH_STATE["retune_running"] or AUTO_STATE["running"]:
         return
     now = time.time()
     for key, c in checks.items():
@@ -1789,12 +1892,16 @@ def _maybe_auto_retune(checks):
         if now - AUTO_STATE["cooldown"].get(domain, 0) < AUTO_COOLDOWN:
             continue
         AUTO_STATE["cooldown"][domain] = now
+        AUTO_STATE["running"] = True
         threading.Thread(target=_auto_retune_worker, args=(domain,), daemon=True).start()
+        break  # 一次只跑一个，避免并发写 hosts
 
 
 def _auto_retune_worker(domain):
-    with AUTO_LOCK:
-        try:
+    try:
+        with AUTO_LOCK:
+            if not CFG.get("auto_retune", True) or DASH_STATE["retune_running"]:
+                return
             cfg = load_config()
             pcfg = cfg.get("proxy") or {}
             is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
@@ -1812,56 +1919,80 @@ def _auto_retune_worker(domain):
                     log("自动调优: %s -> %s (%d ms)" % (domain, res[0], res[1]))
                 else:
                     log("自动调优: %s 未找到可用 IP" % domain)
-        except Exception as e:
-            log("自动调优失败 %s: %s" % (domain, e))
+    except Exception as e:
+        log("自动调优失败 %s: %s" % (domain, e))
+    finally:
+        AUTO_STATE["running"] = False
+        with CHECK_LOCK:
+            CHECK_CACHE["ts"] = 0.0
+
+
+TUNE_LOCK = asyncio.Lock()
+
+
+def _schedule_tune(coro_factory, label):
+    """把调优任务排队串行执行，并维护 retune_running 状态。"""
+    DASH_STATE["retune_pending"] += 1
+    DASH_STATE["retune_running"] = True
+    if DASH_STATE["retune_pending"] == 1:
+        DASH_STATE["retune_started"] = time.time()
+        DASH_STATE["retune_error"] = ""
+
+    async def runner():
+        try:
+            async with TUNE_LOCK:
+                try:
+                    await coro_factory()
+                except Exception as e:
+                    DASH_STATE["retune_error"] = str(e)[:200]
+                    log("%s失败: %s" % (label, e))
         finally:
+            DASH_STATE["retune_pending"] -= 1
+            if DASH_STATE["retune_pending"] <= 0:
+                DASH_STATE["retune_pending"] = 0
+                DASH_STATE["retune_running"] = False
+                DASH_STATE["retune_last"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             with CHECK_LOCK:
                 CHECK_CACHE["ts"] = 0.0
+    return asyncio.create_task(runner())
 
 
-async def _do_retune():
-    try:
-        log("仪表盘: 开始重新调优")
-        cfg = load_config()
-        CFG.clear()
-        CFG.update(cfg)
-        chosen, _entries = await asyncio.to_thread(update_hosts, cfg, False)
-        DASH_STATE["retune_last"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log("仪表盘: 重新调优完成，%d 个域名" % len(chosen))
-    except Exception as e:
-        DASH_STATE["retune_error"] = str(e)[:200]
-        log("仪表盘: 重新调优失败: %s" % e)
-    finally:
-        DASH_STATE["retune_running"] = False
-        with CHECK_LOCK:
-            CHECK_CACHE["ts"] = 0.0
+async def _task_retune_all():
+    log("仪表盘: 开始重新调优")
+    cfg = load_config()
+    chosen, _entries = await asyncio.to_thread(update_hosts, cfg, False)
+    log("仪表盘: 重新调优完成，%d 个域名" % len(chosen))
 
 
-async def _do_retune_domain(domain):
-    try:
-        log("仪表盘: 开始单独调优 %s" % domain)
-        cfg = load_config()
-        CFG.clear()
-        CFG.update(cfg)
-        pcfg = cfg.get("proxy") or {}
-        is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
-        if is_proxy:
-            ok = await asyncio.to_thread(retune_proxy_domain, cfg, domain)
-            log("仪表盘: %s 反代上游探测完成，可用 %d 个" % (domain, len(ok)))
+async def _task_retune_domain(domain):
+    log("仪表盘: 开始单独调优 %s" % domain)
+    cfg = load_config()
+    pcfg = cfg.get("proxy") or {}
+    is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
+    if is_proxy:
+        ok = await asyncio.to_thread(retune_proxy_domain, cfg, domain)
+        log("仪表盘: %s 反代上游探测完成，可用 %d 个" % (domain, len(ok)))
+    else:
+        res = await asyncio.to_thread(retune_hosts_domain, cfg, domain)
+        if res:
+            log("仪表盘: %s -> %s (%d ms)" % (domain, res[0], res[1]))
         else:
-            res = await asyncio.to_thread(retune_hosts_domain, cfg, domain)
-            if res:
-                log("仪表盘: %s -> %s (%d ms)" % (domain, res[0], res[1]))
-            else:
-                log("仪表盘: %s 未找到可用 IP" % domain)
-        DASH_STATE["retune_last"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    except Exception as e:
-        DASH_STATE["retune_error"] = str(e)[:200]
-        log("仪表盘: 单独调优 %s 失败: %s" % (domain, e))
-    finally:
-        DASH_STATE["retune_running"] = False
-        with CHECK_LOCK:
-            CHECK_CACHE["ts"] = 0.0
+            log("仪表盘: %s 未找到可用 IP" % domain)
+
+
+async def _task_toggle_group(group, enabled):
+    cfg = load_config()
+    if enabled:
+        log("加速开关: 开启 %s，仅调优该分组域名" % group)
+        chosen, entries = await asyncio.to_thread(update_hosts, cfg, False, [group])
+        log("加速开关: %s 调优完成，%d 个域名，hosts 共 %d 条" % (group, len(chosen), len(entries)))
+    else:
+        log("加速开关: 关闭 %s，从 hosts 移除该分组" % group)
+        st = {d: dict(v) for d, v in ((cfg.get("state") or {}).get("chosen") or {}).items()
+              if isinstance(v, dict) and v.get("ip")}
+        entries = await asyncio.to_thread(apply_hosts, cfg, st)
+        log("加速开关: %s 已移除，hosts 共 %d 条" % (group, len(entries)))
+
 
 
 async def _restart_service():
@@ -1954,14 +2085,11 @@ async def dashboard_handler(reader, writer):
             if DASH_STATE["retune_running"]:
                 await send("409 Conflict", json.dumps({"ok": False, "running": True, "message": "调优正在进行中"}))
                 return
-            DASH_STATE["retune_running"] = True
-            DASH_STATE["retune_started"] = time.time()
-            DASH_STATE["retune_error"] = ""
             if domain:
-                asyncio.create_task(_do_retune_domain(domain))
+                _schedule_tune(lambda: _task_retune_domain(domain), "调优")
                 await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优 %s" % domain}))
             else:
-                asyncio.create_task(_do_retune())
+                _schedule_tune(_task_retune_all, "调优")
                 await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优"}))
             return
 
@@ -1977,12 +2105,49 @@ async def dashboard_handler(reader, writer):
                 data = {}
             enabled = bool(data.get("enabled"))
             try:
-                new_cfg = set_autostart(enabled)
+                new_cfg = await asyncio.to_thread(set_autostart, enabled)
                 CFG.clear()
                 CFG.update(new_cfg)
                 await send("200 OK", json.dumps({"ok": True, "autostart": enabled}))
             except Exception as e:
                 await send("500 Internal Server Error", json.dumps({"ok": False, "message": str(e)[:200]}))
+            return
+
+        if method == "POST" and path == "/api/auto-retune":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            enabled = bool(data.get("enabled"))
+            with HOSTS_LOCK:
+                cfg = load_config()
+                cfg["auto_retune"] = enabled
+                save_config(cfg)
+                CFG.clear()
+                CFG.update(cfg)
+            await send("200 OK", json.dumps({"ok": True, "auto_retune": enabled}))
+            return
+
+        if method == "POST" and path == "/api/open-folder":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            target = str(data.get("target") or "")
+            if target == "backup":
+                path = BASE / ((CFG.get("hosts") or {}).get("backup_dir") or "hosts_backup")
+            elif target == "logs":
+                path = LOG_PATH.parent
+            else:
+                await send("400 Bad Request", json.dumps({"ok": False, "message": "未知目录"}, ensure_ascii=False))
+                return
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+                if os.name == "nt":
+                    os.startfile(str(path))
+                await send("200 OK", json.dumps({"ok": True, "path": str(path)}, ensure_ascii=False))
+            except Exception as e:
+                await send("500 Internal Server Error", json.dumps({"ok": False, "message": str(e)[:160]}, ensure_ascii=False))
             return
 
         if method == "POST" and path == "/api/settings":
@@ -1993,6 +2158,7 @@ async def dashboard_handler(reader, writer):
             try:
                 cfg = load_config()
                 changed_restart = False
+                alias_changed = False
                 h = cfg.setdefault("hosts", {})
                 if "timeout" in data:
                     v = float(data["timeout"])
@@ -2010,13 +2176,7 @@ async def dashboard_handler(reader, writer):
                         raise ValueError("定时刷新需在 0 ~ 168 小时之间")
                     h["refresh_hours"] = round(v, 2)
                 d = cfg.setdefault("dashboard", {})
-                if "dashboard_host" in data:
-                    v = str(data["dashboard_host"]).strip() or "127.0.0.1"
-                    if not re.match(r"^[A-Za-z0-9\.\-:]+$", v):
-                        raise ValueError("仪表盘地址不合法")
-                    if v != d.get("host"):
-                        changed_restart = True
-                    d["host"] = v
+                d["host"] = "127.0.0.1"
                 if "dashboard_port" in data:
                     v = int(data["dashboard_port"])
                     if not (1024 <= v <= 65535):
@@ -2024,12 +2184,30 @@ async def dashboard_handler(reader, writer):
                     if v != int(d.get("port") or 0):
                         changed_restart = True
                     d["port"] = v
-                save_config(cfg)
+                if "dashboard_alias" in data:
+                    v = str(data["dashboard_alias"] or "").strip().lower()
+                    old_alias = (d.get("alias") or "").strip().lower()
+                    if v:
+                        if not re.match(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)*$", v):
+                            raise ValueError("自定义域名格式不合法")
+                        reserved = _managed_domains(cfg) - ({old_alias} if old_alias else set())
+                        if v in reserved or v == "localhost" or valid_public_ip(v):
+                            raise ValueError("自定义域名不能与加速域名冲突")
+                    if v != old_alias:
+                        alias_changed = True
+                    d["alias"] = v
+                with HOSTS_LOCK:
+                    save_config(cfg)
                 CFG.clear()
                 CFG.update(cfg)
+                if alias_changed:
+                    st = {k: dict(v) for k, v in ((cfg.get("state") or {}).get("chosen") or {}).items()}
+                    await asyncio.to_thread(apply_hosts, cfg, st)
                 msg = "设置已保存"
                 if changed_restart:
-                    msg = "设置已保存，仪表盘地址变更需重启服务后生效"
+                    msg = "已保存，仪表盘端口需重启服务后生效"
+                elif alias_changed:
+                    msg = "已保存，自定义域名已生效"
                 await send("200 OK", json.dumps({"ok": True, "message": msg, "restart_needed": changed_restart}, ensure_ascii=False))
             except Exception as e:
                 await send("400 Bad Request", json.dumps({"ok": False, "message": str(e)[:200]}, ensure_ascii=False))
@@ -2043,25 +2221,22 @@ async def dashboard_handler(reader, writer):
             group = str(data.get("group") or "").strip().lower()
             enabled = bool(data.get("enabled"))
             try:
-                cfg = load_config()
-                acc = cfg.get("acceleration") or {}
-                if group not in acc:
-                    raise ValueError("未知分组: %s" % group)
-                acc[group]["enabled"] = enabled
-                save_config(cfg)
-                CFG.clear()
-                CFG.update(cfg)
+                with HOSTS_LOCK:
+                    cfg = load_config()
+                    acc = cfg.get("acceleration") or {}
+                    if group not in acc or not isinstance(acc[group], dict):
+                        raise ValueError("未知分组: %s" % group)
+                    acc[group]["enabled"] = enabled
+                    save_config(cfg)
+                    CFG.clear()
+                    CFG.update(cfg)
             except Exception as e:
                 await send("400 Bad Request", json.dumps({"ok": False, "message": str(e)[:200]}, ensure_ascii=False))
                 return
-            if not DASH_STATE["retune_running"]:
-                DASH_STATE["retune_running"] = True
-                DASH_STATE["retune_started"] = time.time()
-                DASH_STATE["retune_error"] = ""
-                asyncio.create_task(_do_retune())
+            _schedule_tune(lambda: _task_toggle_group(group, enabled), "加速开关")
             await send("200 OK", json.dumps({
                 "ok": True, "group": group, "enabled": enabled,
-                "message": "已" + ("开启" if enabled else "关闭") + "，正在重新调优",
+                "message": ("已开启，正在调优该分组域名" if enabled else "已关闭，正在从 hosts 移除"),
             }, ensure_ascii=False))
             return
 
@@ -2088,6 +2263,7 @@ async def _bind_server(handler, host, port, ssl=None, retries=30, delay=0.5):
 
 async def async_main(cfg):
     global UPSTREAMS, SERVER_CTX, UPSTREAM_CTX, EXTRA_UPSTREAMS
+    cfg = load_config()  # 重新读取，确保拿到启动测速后写入的最新 state
     CFG.clear()
     CFG.update(cfg)
     pcfg = cfg.get("proxy") or {}
@@ -2105,11 +2281,12 @@ async def async_main(cfg):
 
     dash_server = None
     if dcfg.get("enabled", True):
-        dhost = dcfg.get("host") or "127.0.0.1"
+        dhost = "127.0.0.1"
         dport = int(dcfg.get("port") or 8765)
         try:
             dash_server = await _bind_server(dashboard_handler, dhost, dport, retries=10)
-            log("仪表盘已启动: http://%s:%d" % (dhost, dport))
+            al = _alias(cfg)
+            log("仪表盘已启动: http://%s:%d%s" % (dhost, dport, ("（自定义域名 http://%s:%d）" % (al, dport)) if al else ""))
         except Exception as e:
             log("仪表盘启动失败: %s" % e)
 
@@ -2199,11 +2376,11 @@ def main():
 
     if args.open:
         d = cfg.get("dashboard") or {}
-        host = d.get("host") or "127.0.0.1"
-        if host in ("0.0.0.0", "::", "::0"):
-            host = "127.0.0.1"
-        url = "http://%s:%d/" % (host, int(d.get("port") or 8765))
+        host = _alias(cfg) or "127.0.0.1"
+        port = int(d.get("port") or 8765)
+        url = "http://%s:%d/" % (host, port)
         try:
+            import webbrowser
             webbrowser.open(url)
         except Exception:
             pass

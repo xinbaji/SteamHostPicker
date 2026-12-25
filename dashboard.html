@@ -116,6 +116,8 @@ td.num{text-align:right;white-space:nowrap}
 .cfg-row .v{font-family:var(--mono);font-size:12px;text-align:right;overflow-wrap:anywhere;min-width:0}
 .cfg-row .v.on{color:var(--ok);font-weight:600}
 .cfg-row .v.off{color:var(--fail);font-weight:600}
+.cfg-full{font-family:var(--mono);font-size:11.5px;color:var(--text-2);overflow-wrap:anywhere;line-height:1.5;margin:2px 0 8px}
+.cfg-btns{display:flex;gap:8px;flex-wrap:wrap}
 details{margin:2px 0 4px}
 details summary{cursor:pointer;font-size:12px;color:var(--accent);user-select:none;padding:2px 0}
 details summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -133,12 +135,12 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .settings .row label{font-size:13px;color:var(--text-2);flex:none;min-width:92px}
 .settings .row .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .settings input[type=number],.settings input[type=text]{width:88px;padding:6px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);font-family:var(--mono);font-size:12.5px}
-.settings input[type=text].wide{width:124px}
+.settings input[type=text].wide{width:150px}
 .settings input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 .settings .unit{font-size:12px;color:var(--text-3)}
-.settings .hint{font-size:12px;color:var(--text-3);margin-top:2px}
 .settings .bar{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
 .settings .bar .meta{font-size:12px;color:var(--text-3)}
+.settings .bar .save-hint{margin-left:auto;font-size:12px;color:var(--text-3);white-space:nowrap}
 .log-box{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;height:420px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.65}
 .log-line{white-space:pre-wrap;word-break:break-all;color:var(--text-2)}
 .log-line.warn{color:var(--warn)}
@@ -146,7 +148,6 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .log-tools{display:flex;align-items:center;gap:10px}
 .log-tools label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer}
 .log-tools input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px}
-.foot{max-width:1240px;margin:0 auto;padding:0 24px 28px;font-size:12px;color:var(--text-3);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 #toast{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:60;pointer-events:none}
 .toast{background:#101828;color:#fff;font-size:13px;padding:9px 14px;border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.18);max-width:340px}
 .toast.ok{background:#05603a}
@@ -185,7 +186,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   <section class="panel">
     <div class="panel-head">
       <h2>加速开关</h2>
-      <span class="meta">切换后自动重新调优并写入 hosts，关闭即从 hosts 移除</span>
+      <span class="meta">开启后仅对该分组域名测速调优，关闭即从 hosts 移除</span>
     </div>
     <div class="accel-grid" id="accel">
       <div class="accel"><div class="info"><div class="name">Steam</div><div class="desc">读取中</div></div><span class="switch"><span class="track"></span></span></div>
@@ -223,7 +224,6 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     <section class="panel">
       <div class="panel-head">
         <h2>配置</h2>
-        <span class="meta">config.json</span>
       </div>
       <div id="config">
         <div class="empty">读取中...</div>
@@ -243,11 +243,6 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   </div>
 </main>
 
-<div class="foot">
-  <span>SteamHostPicker 本地仪表盘</span>
-  <span>每 4 秒自动刷新</span>
-</div>
-
 <div id="toast"></div>
 
 <script>
@@ -261,7 +256,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   var ACCEL_ORDER = ['steam','github','docker','gog','ubisoft'];
   var ACCEL_NAME = {steam:'Steam', github:'GitHub', docker:'Docker', gog:'GOG', ubisoft:'Ubisoft'};
   var ACCEL_DESC = {steam:'商店 API 与静态 CDN', github:'GitHub 及分域名', docker:'Docker Hub 与镜像仓库', gog:'GOG 商店与账户', ubisoft:'Ubisoft CDN'};
-  var CHECK_ORDER = ['steam_community','steam_workshop','steam_store','github','raw_github'];
+  var CHECK_ORDER = ['steam_community','steam_workshop','steam_store','github','raw_github','docker_hub','gog','ubisoft'];
 
   function esc(s){
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
@@ -337,14 +332,14 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     var inp = ev.target;
     var group = inp.getAttribute('data-group');
     var enabled = inp.checked;
-    state.accelBusy = true;
     inp.disabled = true;
     try{
       var r = await fetch('/api/acceleration', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({group: group, enabled: enabled})});
       var d = await r.json();
       if(d.ok){
         toast(d.message || '已保存', 'ok');
-        if(d.enabled) state.wasRunning = true;
+        state.wasRunning = true;
+        state.lastCfg = '';
       }else{
         inp.checked = !enabled;
         toast(d.message || '设置失败', 'fail');
@@ -353,7 +348,6 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
       inp.checked = !enabled;
       toast('请求失败', 'fail');
     }finally{
-      state.accelBusy = false;
       inp.disabled = false;
       refreshStatus();
     }
@@ -409,7 +403,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   }
 
   function renderTable(s){
-    var entries = (s.state.entries || []).slice();
+    var entries = (s.state.entries || []).filter(function(e){ return e.kind !== 'alias'; });
     entries.sort(function(a,b){
       return (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || a.domain.localeCompare(b.domain);
     });
@@ -431,17 +425,10 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     if(body.getAttribute('data-h') !== html){ body.innerHTML = html; body.setAttribute('data-h', html); }
   }
 
-  function srcLabel(s, keys){
-    var map = {doh:'DoH', system_dns:'系统 DNS', github_hosts:'仓库 hosts 文件'};
-    var on = [];
-    keys.forEach(function(k){ if(s && s[k]) on.push(map[k] || k); });
-    return on.length ? on.join(' / ') : '无';
-  }
-
-  function cfgSig(cfg){
+  function cfgSig(cfg, paths){
     var c = Object.assign({}, cfg || {});
     delete c.state;
-    return JSON.stringify(c);
+    return JSON.stringify([c, paths || {}]);
   }
 
   function cfgRow(k, v, cls){
@@ -454,9 +441,11 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
            '<details><summary>查看' + esc(title) + '</summary><div class="list">' + items.map(function(i){ return esc(i); }).join('<br>') + '</div></details>';
   }
 
-  function renderConfig(cfg){
+  function renderConfig(s){
+    var cfg = s.config;
     if(!cfg) return;
-    var sig = cfgSig(cfg);
+    var paths = s.paths || {};
+    var sig = cfgSig(cfg, paths);
     if(sig === state.lastCfg) return;
     var ae = document.activeElement;
     if(ae && $('config').contains(ae) && ae.tagName === 'INPUT') return;
@@ -474,9 +463,9 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
       '<div class="row"><label for="set-timeout">单次超时</label><div class="ctl"><input type="number" id="set-timeout" min="0.3" max="15" step="0.1" value="' + esc(h.timeout != null ? h.timeout : 1.2) + '"><span class="unit">秒（0.3 ~ 15）</span></div></div>' +
       '<div class="row"><label for="set-concurrency">并发数</label><div class="ctl"><input type="number" id="set-concurrency" min="1" max="64" step="1" value="' + esc(h.concurrency != null ? h.concurrency : 16) + '"><span class="unit">1 ~ 64</span></div></div>' +
       '<div class="row"><label for="set-refresh">定时刷新</label><div class="ctl"><input type="number" id="set-refresh" min="0" max="168" step="0.5" value="' + esc(h.refresh_hours != null ? h.refresh_hours : 6) + '"><span class="unit">小时（0 关闭）</span></div></div>' +
-      '<div class="row"><label for="set-dash-host">仪表盘地址</label><div class="ctl"><input type="text" id="set-dash-host" class="wide" value="' + esc(d.host || '127.0.0.1') + '"><span class="unit">:</span><input type="number" id="set-dash-port" min="1024" max="65535" step="1" value="' + esc(d.port || 8765) + '"><span class="unit">重启服务后生效</span></div></div>' +
-      '<div class="hint">超时与并发在下次调优时生效；定时刷新立即生效；地址改为 0.0.0.0 可局域网访问（无鉴权，谨慎）。</div>' +
-      '<div class="bar"><button class="btn primary sm" id="btn-save-settings" type="button">保存设置</button><span class="meta" id="settings-msg"></span></div>' +
+      '<div class="row"><label for="set-dash-port">仪表盘端口</label><div class="ctl"><span class="unit">127.0.0.1:</span><input type="number" id="set-dash-port" min="1024" max="65535" step="1" value="' + esc(d.port || 8765) + '"></div></div>' +
+      '<div class="row"><label for="set-dash-alias">自定义域名</label><div class="ctl"><input type="text" id="set-dash-alias" class="wide" placeholder="steamhost.com" value="' + esc(d.alias || '') + '"></div></div>' +
+      '<div class="bar"><button class="btn primary sm" id="btn-save-settings" type="button">保存设置</button><span class="meta" id="settings-msg"></span><span class="save-hint">重启服务后生效</span></div>' +
       '</div>';
 
     html += '<div class="cfg-grid">';
@@ -484,22 +473,20 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     html += '<div class="cfg-group"><div class="cfg-title">基本</div>' +
       '<div class="cfg-row"><span class="k">开机自启</span>' +
       '<label class="switch"><input type="checkbox" id="autostart-toggle"' + (cfg.autostart ? ' checked' : '') + '><span class="track"></span></label></div>' +
-      cfgRow('自动调优', cfg.auto_retune ? '开启' : '关闭', cfg.auto_retune ? 'on' : 'off') +
-      cfgRow('日志文件', cfg.log_file || 'logs/steamhostpicker.log') +
+      '<div class="cfg-row"><span class="k">自动调优</span>' +
+      '<label class="switch"><input type="checkbox" id="autoretrune-toggle"' + (cfg.auto_retune ? ' checked' : '') + '><span class="track"></span></label></div>' +
+      '<div class="cfg-row"><span class="k">备份目录</span></div>' +
+      '<div class="cfg-full">' + esc(paths.backup || h.backup_dir || 'hosts_backup') + '</div>' +
+      '<div class="cfg-btns"><button class="btn sm" type="button" data-open="backup">打开备份文件夹</button>' +
+      '<button class="btn sm" type="button" data-open="logs">打开日志文件夹</button></div>' +
       '</div>';
 
     html += '<div class="cfg-group"><div class="cfg-title">反代 proxy</div>' +
       cfgRow('启用', p.enabled ? '是' : '否', p.enabled ? 'on' : 'off') +
-      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443) + '（443 固定）') +
+      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443)) +
       detailsBlock('反代域名', p.community_hosts || []) +
       detailsBlock('上游节点', p.upstream_ips || []) +
       detailsBlock('专用上游', extraLines) +
-      '</div>';
-
-    html += '<div class="cfg-group"><div class="cfg-title">hosts 优选参数</div>' +
-      cfgRow('候选来源', srcLabel(h.sources, ['doh','system_dns','github_hosts'])) +
-      cfgRow('备份目录', h.backup_dir || 'hosts_backup') +
-      cfgRow('hosts 文件', h.hosts_file || '系统默认') +
       '</div>';
 
     var accHtml = '';
@@ -513,19 +500,19 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     });
     html += '<div class="cfg-group"><div class="cfg-title">加速分组</div>' + accHtml + '</div>';
 
-    html += '<div class="cfg-group"><div class="cfg-title">仪表盘 dashboard</div>' +
-      cfgRow('启用', d.enabled ? '是' : '否', d.enabled ? 'on' : 'off') +
-      cfgRow('当前地址', 'http://' + (d.host || '127.0.0.1') + ':' + (d.port || 8765)) +
-      '</div>';
-
     html += '</div>';
 
     var box = $('config');
     box.innerHTML = html;
     var t = $('autostart-toggle');
     if(t) t.addEventListener('change', onToggleAutostart);
+    var ar = $('autoretrune-toggle');
+    if(ar) ar.addEventListener('change', onToggleAutoRetune);
     var sv = $('btn-save-settings');
     if(sv) sv.addEventListener('click', onSaveSettings);
+    Array.prototype.forEach.call(box.querySelectorAll('[data-open]'), function(btn){
+      btn.addEventListener('click', onOpenFolder);
+    });
   }
 
   async function onToggleAutostart(ev){
@@ -541,7 +528,37 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
       toast('请求失败', 'fail');
     }finally{
       t.disabled = false;
+      state.lastCfg = '';
       refreshStatus();
+    }
+  }
+
+  async function onToggleAutoRetune(ev){
+    var t = ev.target;
+    t.disabled = true;
+    try{
+      var r = await fetch('/api/auto-retune', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({enabled: t.checked})});
+      var d = await r.json();
+      if(d.ok){ toast('自动调优已' + (d.auto_retune ? '开启' : '关闭'), 'ok'); }
+      else { t.checked = !t.checked; toast(d.message || '设置失败', 'fail'); }
+    }catch(e){
+      t.checked = !t.checked;
+      toast('请求失败', 'fail');
+    }finally{
+      t.disabled = false;
+      state.lastCfg = '';
+      refreshStatus();
+    }
+  }
+
+  async function onOpenFolder(ev){
+    var target = ev.currentTarget.getAttribute('data-open');
+    try{
+      var r = await fetch('/api/open-folder', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({target: target})});
+      var d = await r.json();
+      if(!d.ok) toast(d.message || '打开失败', 'fail');
+    }catch(e){
+      toast('请求失败', 'fail');
     }
   }
 
@@ -552,14 +569,16 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
       timeout: parseFloat($('set-timeout').value),
       concurrency: parseInt($('set-concurrency').value, 10),
       refresh_hours: parseFloat($('set-refresh').value),
-      dashboard_host: $('set-dash-host').value.trim(),
-      dashboard_port: parseInt($('set-dash-port').value, 10)
+      dashboard_port: parseInt($('set-dash-port').value, 10),
+      dashboard_alias: $('set-dash-alias').value.trim()
     };
     try{
       var r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
       var d = await r.json();
       if(d.ok){
         toast(d.message || '设置已保存', d.restart_needed ? 'warn' : 'ok');
+        var msg = $('settings-msg');
+        if(msg) msg.textContent = d.message || '设置已保存';
         state.lastCfg = '';
         refreshStatus();
       }else{
@@ -606,13 +625,14 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     renderAccel(s);
     renderChecks(s);
     renderTable(s);
-    renderConfig(s.config);
+    renderConfig(s);
     updateButtons();
     if(s.retune && s.retune.running){
       state.wasRunning = true;
     }else if(state.wasRunning){
       state.wasRunning = false;
       toast('调优完成', 'ok');
+      state.lastCfg = '';
       refreshLogs();
     }
     if(s.retune && s.retune.error){

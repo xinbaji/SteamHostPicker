@@ -21,15 +21,16 @@
 
 ## 功能特性
 
-- **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），带本地缓存与镜像回退，数据源限流或不可达时自动降级
-- **测速选优**：对每个候选 IP 做 3 次 TCP 443 探测（至少成功 2 次，取中位数），再对前 5 名做 TLS + 连续两次 HTTPS HEAD 实测，为每个域名挑出真正可用的节点
-- **加速开关（分组管理）**：Steam、GitHub、Docker、GOG、Ubisoft 五组独立开关，默认 Steam / GitHub 开启，Docker / GOG / Ubisoft 关闭；仪表盘点一下即可开启或关闭，关闭即从 hosts 移除
-- **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速（优先上次可用节点，失败时其余节点并行竞争），单节点失效自动切换
+- **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），经 ghproxy 镜像优先拉取、jsdelivr / hellogithub 回退，带 6 小时本地缓存；所有加速分组（含 Docker / GOG / Ubisoft）走同一套候选来源与选优流程
+- **测速选优**：候选查询、TCP 探测、HTTPS 校验全部并发执行；TCP 按 IP 去重后 3 次探测（至少成功 2 次、取中位延迟），再按排名并发做 HTTPS HEAD 实测，为每个域名挑出真正可用的节点
+- **加速开关（分组管理）**：Steam、GitHub、Docker、GOG、Ubisoft 五组独立开关，默认 Steam / GitHub 开启，Docker / GOG / Ubisoft 关闭；开启时**只对该分组新增域名测速调优**，关闭即只从 hosts 移除，不动其他分组
+- **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速，响应体流式转发（低内存、低延迟）
 - **GitHub 及分域名优选**：`github.com`、`api.github.com`、`gist.github.com`、`codeload.github.com`、`avatars` / `objects` / `raw` 等 40 个域名统一优选；`raw.githubusercontent.com` 同属 SNI 阻断，自动接入反代
-- **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份到 `hosts_backup/`，不触碰其他条目
-- **本地仪表盘**：连接状态、测速结果、配置、日志一屏查看；加速开关卡片、可编辑设置（超时 / 并发 / 刷新间隔 / 仪表盘地址）、重新调优、重启服务
-- **异常自动调优**：连接检测发现某项异常时，自动只对对应域名重新调优（hosts 域名重新测速选优，反代域名重新探测上游），单域名 45 秒冷却避免反复触发
-- **开机自启 & 定时刷新**：计划任务最高权限运行（不弹 UAC），按设定间隔自动重新调优
+- **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份（仅保留最近 20 份），内容未变化不写盘，不触碰其他条目
+- **本地仪表盘**：浅色专业风格、单文件零依赖；连接状态、测速结果、配置、日志一屏查看；加速开关、自动调优开关、可编辑设置（超时 / 并发 / 刷新间隔 / 仪表盘端口 / 自定义访问域名）、重新调优、重启服务、一键打开备份与日志文件夹
+- **异常自动调优**：连接检测发现某项异常时，自动只对对应域名重新调优（hosts 域名重新测速选优，反代域名重新探测上游），单域名 45 秒冷却；可在仪表盘开关，默认开启
+- **开机自启 & 定时刷新**：计划任务最高权限运行（不弹 UAC），按设定间隔自动重新调优（修改间隔立即生效）
+- **自定义访问域名**：仪表盘监听地址固定 `127.0.0.1`，端口可改；可填写自定义域名（如 `steamhost.com`），自动写入 hosts 指向 `127.0.0.1`，访问 `http://steamhost.com:<端口>` 即直达仪表盘
 - **开箱即用**：内置 openssl（`bin/openssl/`），不依赖 PyYAML、不依赖系统安装 Git 或 OpenSSL；提供 `start.cmd` 与 `dashboard.cmd` 两个双击脚本
 - **自签 CA**：仅用于本地反代域名，私钥在本机生成、不入库
 
@@ -64,7 +65,7 @@ flowchart LR
 
 **方式一：下载 Release（推荐）**
 
-从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.0.0.zip`，解压后：
+从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.0.zip`，解压后：
 
 1. 双击 `start.cmd`（首次会弹 UAC 请求管理员权限，完成写入 hosts、注册开机自启）
 2. 双击 `dashboard.cmd` 打开仪表盘
@@ -110,15 +111,16 @@ python steam_tool.py [参数]
 
 ## 本地仪表盘
 
-访问 **http://127.0.0.1:8765**（默认仅本机可访问，地址与端口可在配置中修改）：
+访问 **http://127.0.0.1:8765**（监听地址固定 `127.0.0.1`，端口与自定义访问域名可在配置中修改）：
 
 - **概览卡片**：反代服务状态（端口 / PID / 运行时长）、开机自启、本地 CA、hosts 条目数、上次调优时间
-- **加速开关**：Steam / GitHub / Docker / GOG / Ubisoft 五组独立开关，切换后自动重新调优并写入或移除 hosts
-- **连接状态**：Steam 社区、Steam 创意工坊、Steam 商店、GitHub、`raw.githubusercontent.com` 五项实时探测（状态 / HTTP 码 / 延迟）
+- **加速开关**：Steam / GitHub / Docker / GOG / Ubisoft 五组独立开关；开启时只对该分组新增域名测速调优并写入 hosts，关闭即只移除该分组
+- **连接状态**：Steam 社区、Steam 创意工坊、Steam 商店、GitHub、`raw.githubusercontent.com` 五项固定检测；开启 Docker / GOG / Ubisoft 后自动追加对应状态卡片（Docker Hub / GOG / Ubisoft）
 - **测速结果**：全部 hosts 条目（域名 / IP / 延迟 / 分组），可按分组筛选
 - **配置**：
-  - 可编辑项：单次超时、并发数、定时刷新间隔、仪表盘地址与端口（保存后生效，仪表盘地址需重启服务）
-  - 只读项：反代配置、候选来源、加速分组域名列表、开机自启开关
+  - 可编辑项：单次超时、并发数、定时刷新间隔、仪表盘端口、自定义访问域名（如 `steamhost.com`，自动写入 hosts 指向 `127.0.0.1`）
+  - 基本：开机自启开关、自动调优开关（默认开）、备份目录完整路径、打开备份文件夹 / 打开日志文件夹按钮
+  - 只读项：反代配置、加速分组域名列表
 - **日志**：最近 200 行日志，按级别着色
 - **操作**：重新调优（重新测速选优并写 hosts）、重启服务、刷新
 
@@ -126,12 +128,14 @@ python steam_tool.py [参数]
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/status` | 状态、配置、连接检测、测速结果、调优进度 |
+| `GET /api/status` | 状态、配置、连接检测、测速结果、调优进度、目录路径 |
 | `GET /api/logs?tail=200` | 日志尾部 |
-| `POST /api/retune` | 全量调优；可选 JSON 体 `{"domain": "store.steampowered.com"}` 只调优单个域名 |
-| `POST /api/settings` | 更新 `timeout`、`concurrency`、`refresh_hours`、`dashboard_host`、`dashboard_port` |
-| `POST /api/acceleration` | `{"group": "docker", "enabled": true}` 开关某个加速分组并自动重新调优 |
+| `POST /api/retune` | 全量调优；可选 JSON 体 `{"domain": "github.com"}` 只调优单个域名 |
+| `POST /api/settings` | 更新 `timeout`、`concurrency`、`refresh_hours`、`dashboard_port`、`dashboard_alias` |
+| `POST /api/acceleration` | `{"group": "docker", "enabled": true}` 开关某个加速分组（开启仅调优该分组，关闭仅移除） |
 | `POST /api/autostart` | `{"enabled": true}` 开关开机自启 |
+| `POST /api/auto-retune` | `{"enabled": true}` 开关异常自动调优 |
+| `POST /api/open-folder` | `{"target": "backup" \| "logs"}` 在资源管理器打开备份 / 日志目录 |
 | `POST /api/restart` | 重启服务（约 1 到 2 秒） |
 
 页面为单文件、零外部依赖、系统字体，每 4 秒轮询一次，标签页不可见时自动暂停。
@@ -151,14 +155,16 @@ python steam_tool.py [参数]
 | `proxy.extra_hosts` | `raw.githubusercontent.com` → 4 个 GitHub IP；`store.steampowered.com` → 8 个 Akamai IP | 按域名指定专属上游池（并发竞速，自动刷新候选） |
 | `hosts.sources` | `doh` / `system_dns` / `github_hosts` | 候选 IP 来源开关 |
 | `hosts.timeout` | `1.2` | 单次探测超时（秒），仪表盘可改 |
-| `hosts.concurrency` | `16` | 测速并发数，仪表盘可改 |
+| `hosts.concurrency` | `64` | 并发数（DNS 查询 / TCP 探测 / HTTPS 校验），仪表盘可改（1 ~ 64） |
 | `hosts.refresh_hours` | `6` | 定时刷新间隔（小时，`0` 关闭），仪表盘可改 |
+| `hosts.backup_dir` | `hosts_backup` | hosts 修改前备份目录（仪表盘「基本」显示完整路径并可打开） |
 | `acceleration.steam.enabled` | `true` | Steam 加速（16 个域名） |
 | `acceleration.github.enabled` | `true` | GitHub 加速（40 个域名） |
 | `acceleration.docker.enabled` | `false` | Docker 加速（8 个域名） |
 | `acceleration.gog.enabled` | `false` | GOG 加速（8 个域名） |
 | `acceleration.ubisoft.enabled` | `false` | Ubisoft 加速（3 个域名） |
-| `dashboard.enabled` / `host` / `port` | `true` / `127.0.0.1` / `8765` | 仪表盘开关、地址与端口（地址端口可改，重启生效） |
+| `dashboard.enabled` / `host` / `port` | `true` / `127.0.0.1` / `8765` | 仪表盘开关、监听地址（固定 `127.0.0.1`）与端口（可改，重启生效） |
+| `dashboard.alias` | `""` | 自定义访问域名（如 `steamhost.com`），自动写入 hosts 指向 `127.0.0.1` |
 | `log_file` | `logs/steamhostpicker.log` | 日志文件路径 |
 | `state` | 自动维护 | 最近一次调优结果（`updated_at` / `chosen` / `entries`） |
 
@@ -207,9 +213,9 @@ hosts_backup/   # hosts 修改前备份
 </details>
 
 <details>
-<summary><b>为什么日志里有 api.github.com 403 rate limit exceeded？</b></summary>
+<summary><b>为什么不再出现 api.github.com 403 rate limit exceeded？</b></summary>
 
-`api.github.com` 是 SteamHostSync 数据源的备用地址，未认证请求每小时限额 60 次。主源是 fastly.jsdelivr 镜像，且带 6 小时本地缓存，这条提示不影响实际结果。
+数据源改经 `ghproxy.mirror.skybyte.me` 镜像直连拉取（失败回退 jsdelivr / hellogithub / raw），不再请求带匿名限额的 `api.github.com`；镜像偶发不可用时日志会记录一次拉取失败并自动走下一个源，不影响结果。
 </details>
 
 <details>
@@ -221,7 +227,7 @@ hosts_backup/   # hosts 修改前备份
 <details>
 <summary><b>仪表盘地址可以改吗？</b></summary>
 
-可以。仪表盘「配置」里修改「仪表盘地址 / 端口」，或在 `config.json` 中改 `dashboard.host` / `dashboard.port`，重启服务后生效（`dashboard.cmd` 会自动读取新地址）。默认 `127.0.0.1:8765`；改为 `0.0.0.0` 可局域网访问，但没有鉴权，谨慎使用。
+可以改端口和自定义访问域名。监听地址固定 `127.0.0.1` 不对外开放；在仪表盘「配置」里修改端口（重启服务后生效）或填写自定义域名（如 `steamhost.com`，自动写入 hosts 指向 `127.0.0.1`，立即生效），之后访问 `http://steamhost.com:<端口>` 即可。`dashboard.cmd` 会自动读取最新地址。
 </details>
 
 <details>
@@ -242,7 +248,7 @@ hosts_backup/   # hosts 修改前备份
 <details>
 <summary><b>数据源来自哪里？</b></summary>
 
-候选 IP 来自：系统 DNS、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（经 jsdelivr 镜像）、[GitHub520](https://github.com/521xueweihan/GitHub520)（经 `raw.hellogithub.com`）。优选结果完全由本机实测决定。
+候选 IP 来自：系统 DNS（直连公共 DNS 服务器）、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（经 `ghproxy.mirror.skybyte.me` 镜像，jsdelivr 回退）、[GitHub520](https://github.com/521xueweihan/GitHub520)（经 ghproxy / `raw.hellogithub.com` / jsdelivr）。所有加速分组（Steam、GitHub、Docker、GOG、Ubisoft）都走同一套候选与测速流程，优选结果完全由本机实测决定。
 </details>
 
 ## 安全与隐私
@@ -255,6 +261,7 @@ hosts_backup/   # hosts 修改前备份
 
 - [SteamHostSync](https://github.com/Clov614/SteamHostSync) 提供 Steam / GitHub / Docker / GOG / Ubisoft hosts 候选
 - [GitHub520](https://github.com/521xueweihan/GitHub520) 提供 GitHub hosts 候选
+- [ghproxy.mirror.skybyte.me](https://ghproxy.mirror.skybyte.me/) 提供 GitHub 文件镜像加速
 - 阿里云 / 腾讯云提供的公共 DoH 服务
 - [OpenSSL](https://www.openssl.org/)（内置二进制，Apache-2.0 许可）
 
