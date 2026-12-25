@@ -107,17 +107,17 @@ td.num{text-align:right;white-space:nowrap}
 .empty{padding:26px 12px;text-align:center;color:var(--text-3);font-size:13px}
 .cols{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px;align-items:start}
 @media (max-width:960px){.cols{grid-template-columns:1fr}}
-.cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-@media (max-width:700px){.cfg-grid{grid-template-columns:1fr}}
-.cfg-group{border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 13px;background:var(--surface-2);min-width:0}
-.cfg-title{font-size:12px;font-weight:650;color:var(--text-2);margin-bottom:6px}
-.cfg-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 0;font-size:13px}
-.cfg-row .k{color:var(--text-3);flex:none}
-.cfg-row .v{font-family:var(--mono);font-size:12px;text-align:right;overflow-wrap:anywhere;min-width:0}
-.cfg-row .v.on{color:var(--ok);font-weight:600}
-.cfg-row .v.off{color:var(--fail);font-weight:600}
-.cfg-full{font-family:var(--mono);font-size:11.5px;color:var(--text-2);overflow-wrap:anywhere;line-height:1.5;margin:2px 0 8px}
-.cfg-btns{display:flex;gap:8px;flex-wrap:wrap}
+.accel-domains{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border)}
+.accel-domains details{margin:0;border:1px solid var(--border);border-radius:var(--radius-sm);padding:7px 10px;background:var(--surface-2)}
+.accel-domains summary{padding:0;font-size:12px;color:var(--text-2);font-weight:600}
+.accel-domains summary .count{font-family:var(--mono);font-size:11.5px;font-weight:500;color:var(--text-3);margin-left:4px}
+.accel-domains .list{max-height:150px;margin-top:6px}
+.upstreams{margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:grid;gap:10px}
+.upstreams[hidden]{display:none}
+.upstreams .up-title{font-size:12px;font-weight:650;color:var(--text-2);margin-bottom:6px}
+.upstreams .up-host{font-family:var(--mono);font-size:11.5px;color:var(--text-3);margin:6px 0 4px}
+.ip-tags{display:flex;flex-wrap:wrap;gap:6px}
+.ip-tag{font-family:var(--mono);font-size:11.5px;line-height:1.5;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;padding:2px 7px;color:var(--text-2)}
 details{margin:2px 0 4px}
 details summary{cursor:pointer;font-size:12px;color:var(--accent);user-select:none;padding:2px 0}
 details summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -130,18 +130,20 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .switch input:checked + .track::after{transform:translateX(16px)}
 .switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
 .switch input:disabled + .track{opacity:.55}
-.settings{border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 14px;background:var(--surface-2);margin-bottom:12px}
+.settings{border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 14px;background:var(--surface-2)}
 .settings .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;flex-wrap:wrap}
-.settings .row label{font-size:13px;color:var(--text-2);flex:none;min-width:92px}
+.settings .row > label{font-size:13px;color:var(--text-2);flex:none;min-width:92px}
 .settings .row .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.settings .row .val{font-family:var(--mono);font-size:12.5px;color:var(--text-2)}
+.settings .divider{height:1px;background:var(--border);margin:7px 0}
 .settings input[type=number],.settings input[type=text]{width:88px;padding:6px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);font-family:var(--mono);font-size:12.5px}
 .settings input[type=text].wide{width:150px}
 .settings input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 .settings .unit{font-size:12px;color:var(--text-3)}
-.settings .bar{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.settings .bar{display:flex;align-items:center;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap}
 .settings .bar .meta{font-size:12px;color:var(--text-3)}
 .settings .bar .save-hint{margin-left:auto;font-size:12px;color:var(--text-3);white-space:nowrap}
-.log-box{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;height:420px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.65}
+.log-box{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;height:380px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.65}
 .log-line{white-space:pre-wrap;word-break:break-all;color:var(--text-2)}
 .log-line.warn{color:var(--warn)}
 .log-line.ok{color:var(--ok)}
@@ -191,6 +193,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     <div class="accel-grid" id="accel">
       <div class="accel"><div class="info"><div class="name">Steam</div><div class="desc">读取中</div></div><span class="switch"><span class="track"></span></span></div>
     </div>
+    <div class="accel-domains" id="accel-domains"></div>
   </section>
 
   <section class="panel">
@@ -218,6 +221,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
         </tbody>
       </table>
     </div>
+    <div class="upstreams" id="upstreams" hidden></div>
   </section>
 
   <div class="cols">
@@ -326,6 +330,17 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
         inp.addEventListener('change', onToggleAccel);
       });
     }
+    var dh = names.map(function(n){
+      var g = acc[n] || {};
+      var ds = g.domains || [];
+      return '<details><summary>' + esc(ACCEL_NAME[n] || n) + ' 域名<span class="count">' + ds.length + '</span></summary>' +
+        '<div class="list">' + (ds.length ? ds.map(esc).join('<br>') : '无') + '</div></details>';
+    }).join('');
+    var dbox = $('accel-domains');
+    if(dbox.getAttribute('data-h') !== dh){
+      dbox.innerHTML = dh;
+      dbox.setAttribute('data-h', dh);
+    }
   }
 
   async function onToggleAccel(ev){
@@ -423,84 +438,71 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     if(!html) html = '<tr><td colspan="4" class="empty">暂无数据，点击「重新调优」生成测速结果</td></tr>';
     var body = $('rows');
     if(body.getAttribute('data-h') !== html){ body.innerHTML = html; body.setAttribute('data-h', html); }
+    renderUpstreams(s);
   }
 
-  function cfgSig(cfg, paths){
+  function ipTags(arr){
+    if(!arr || !arr.length) return '<span class="meta">无</span>';
+    return '<div class="ip-tags">' + arr.map(function(ip){ return '<span class="ip-tag">' + esc(ip) + '</span>'; }).join('') + '</div>';
+  }
+
+  function renderUpstreams(s){
+    var box = $('upstreams');
+    if(state.filter !== 'community'){
+      if(!box.hidden){ box.hidden = true; }
+      return;
+    }
+    var p = (s.config && s.config.proxy) || {};
+    var extra = p.extra_hosts || {};
+    var html = '<div><div class="up-title">上游节点</div>' + ipTags(p.upstream_ips || []) + '</div>';
+    var keys = Object.keys(extra);
+    if(keys.length){
+      html += '<div><div class="up-title">专用上游</div>' + keys.map(function(k){
+        return '<div class="up-host">' + esc(k) + '</div>' + ipTags(extra[k] || []);
+      }).join('') + '</div>';
+    }
+    if(box.getAttribute('data-h') !== html){
+      box.innerHTML = html;
+      box.setAttribute('data-h', html);
+    }
+    box.hidden = false;
+  }
+
+  function cfgSig(cfg){
     var c = Object.assign({}, cfg || {});
     delete c.state;
-    return JSON.stringify([c, paths || {}]);
-  }
-
-  function cfgRow(k, v, cls){
-    return '<div class="cfg-row"><span class="k">' + esc(k) + '</span><span class="v' + (cls ? ' ' + cls : '') + '">' + esc(v) + '</span></div>';
-  }
-
-  function detailsBlock(title, items){
-    if(!items || !items.length) return '<div class="cfg-row"><span class="k">' + esc(title) + '</span><span class="v muted">无</span></div>';
-    return '<div class="cfg-row"><span class="k">' + esc(title) + '</span><span class="v">' + items.length + ' 项</span></div>' +
-           '<details><summary>查看' + esc(title) + '</summary><div class="list">' + items.map(function(i){ return esc(i); }).join('<br>') + '</div></details>';
+    return JSON.stringify(c);
   }
 
   function renderConfig(s){
     var cfg = s.config;
     if(!cfg) return;
-    var paths = s.paths || {};
-    var sig = cfgSig(cfg, paths);
+    var sig = cfgSig(cfg);
     if(sig === state.lastCfg) return;
     var ae = document.activeElement;
     if(ae && $('config').contains(ae) && ae.tagName === 'INPUT') return;
     state.lastCfg = sig;
 
-    var p = cfg.proxy || {}, h = cfg.hosts || {}, d = cfg.dashboard || {}, acc = cfg.acceleration || {};
-    var extra = p.extra_hosts || {};
-    var extraLines = [];
-    Object.keys(extra).forEach(function(k){ extraLines.push(k + ': ' + (extra[k] || []).join(', ')); });
-    var accLines = {};
-    Object.keys(acc).forEach(function(k){ accLines[k] = (acc[k] && acc[k].domains) || []; });
+    var p = cfg.proxy || {}, h = cfg.hosts || {}, d = cfg.dashboard || {};
 
-    var html = '';
-    html += '<div class="settings">' +
+    var html = '<div class="settings">' +
+      '<div class="row"><label>反代监听</label><div class="ctl"><span class="val">' + esc((p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443)) + '</span></div></div>' +
+      '<div class="row"><label>开机自启</label><div class="ctl"><label class="switch"><input type="checkbox" id="autostart-toggle"' + (cfg.autostart ? ' checked' : '') + '><span class="track"></span></label></div></div>' +
+      '<div class="row"><label>自动调优</label><div class="ctl"><label class="switch"><input type="checkbox" id="autoretrune-toggle"' + (cfg.auto_retune ? ' checked' : '') + '><span class="track"></span></label></div></div>' +
+      '<div class="divider"></div>' +
       '<div class="row"><label for="set-timeout">单次超时</label><div class="ctl"><input type="number" id="set-timeout" min="0.3" max="15" step="0.1" value="' + esc(h.timeout != null ? h.timeout : 1.2) + '"><span class="unit">秒（0.3 ~ 15）</span></div></div>' +
-      '<div class="row"><label for="set-concurrency">并发数</label><div class="ctl"><input type="number" id="set-concurrency" min="1" max="64" step="1" value="' + esc(h.concurrency != null ? h.concurrency : 16) + '"><span class="unit">1 ~ 64</span></div></div>' +
+      '<div class="row"><label for="set-concurrency">并发数</label><div class="ctl"><input type="number" id="set-concurrency" min="1" max="64" step="1" value="' + esc(h.concurrency != null ? h.concurrency : 64) + '"><span class="unit">1 ~ 64</span></div></div>' +
       '<div class="row"><label for="set-refresh">定时刷新</label><div class="ctl"><input type="number" id="set-refresh" min="0" max="168" step="0.5" value="' + esc(h.refresh_hours != null ? h.refresh_hours : 6) + '"><span class="unit">小时（0 关闭）</span></div></div>' +
       '<div class="row"><label for="set-dash-port">仪表盘端口</label><div class="ctl"><span class="unit">127.0.0.1:</span><input type="number" id="set-dash-port" min="1024" max="65535" step="1" value="' + esc(d.port || 8765) + '"></div></div>' +
       '<div class="row"><label for="set-dash-alias">自定义域名</label><div class="ctl"><input type="text" id="set-dash-alias" class="wide" placeholder="steamhost.com" value="' + esc(d.alias || '') + '"></div></div>' +
-      '<div class="bar"><button class="btn primary sm" id="btn-save-settings" type="button">保存设置</button><span class="meta" id="settings-msg"></span><span class="save-hint">重启服务后生效</span></div>' +
+      '<div class="bar">' +
+      '<button class="btn primary sm" id="btn-save-settings" type="button">保存设置</button>' +
+      '<button class="btn sm" type="button" data-open="backup">打开备份文件夹</button>' +
+      '<button class="btn sm" type="button" data-open="logs">打开日志文件夹</button>' +
+      '<span class="meta" id="settings-msg"></span>' +
+      '<span class="save-hint">重启服务后生效</span>' +
+      '</div>' +
       '</div>';
-
-    html += '<div class="cfg-grid">';
-
-    html += '<div class="cfg-group"><div class="cfg-title">基本</div>' +
-      '<div class="cfg-row"><span class="k">开机自启</span>' +
-      '<label class="switch"><input type="checkbox" id="autostart-toggle"' + (cfg.autostart ? ' checked' : '') + '><span class="track"></span></label></div>' +
-      '<div class="cfg-row"><span class="k">自动调优</span>' +
-      '<label class="switch"><input type="checkbox" id="autoretrune-toggle"' + (cfg.auto_retune ? ' checked' : '') + '><span class="track"></span></label></div>' +
-      '<div class="cfg-row"><span class="k">备份目录</span></div>' +
-      '<div class="cfg-full">' + esc(paths.backup || h.backup_dir || 'hosts_backup') + '</div>' +
-      '<div class="cfg-btns"><button class="btn sm" type="button" data-open="backup">打开备份文件夹</button>' +
-      '<button class="btn sm" type="button" data-open="logs">打开日志文件夹</button></div>' +
-      '</div>';
-
-    html += '<div class="cfg-group"><div class="cfg-title">反代 proxy</div>' +
-      cfgRow('启用', p.enabled ? '是' : '否', p.enabled ? 'on' : 'off') +
-      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443)) +
-      detailsBlock('反代域名', p.community_hosts || []) +
-      detailsBlock('上游节点', p.upstream_ips || []) +
-      detailsBlock('专用上游', extraLines) +
-      '</div>';
-
-    var accHtml = '';
-    Object.keys(acc).forEach(function(k){
-      var g = acc[k] || {};
-      accHtml += '<div class="cfg-row"><span class="k">' + esc(ACCEL_NAME[k] || k) + '</span>' +
-        '<span class="v' + (g.enabled ? ' on' : ' off') + '">' + (g.enabled ? '已开启' : '已关闭') + ' · ' + ((g.domains || []).length) + ' 域名</span></div>';
-      if(accLines[k] && accLines[k].length){
-        accHtml += '<details><summary>查看' + esc(ACCEL_NAME[k] || k) + '域名</summary><div class="list">' + accLines[k].map(esc).join('<br>') + '</div></details>';
-      }
-    });
-    html += '<div class="cfg-group"><div class="cfg-title">加速分组</div>' + accHtml + '</div>';
-
-    html += '</div>';
 
     var box = $('config');
     box.innerHTML = html;
