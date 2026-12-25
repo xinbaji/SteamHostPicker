@@ -40,7 +40,17 @@ try:
 except ImportError:
     winreg = None
 
-BASE = Path(__file__).resolve().parent
+FROZEN = getattr(sys, "frozen", False)
+if FROZEN:
+    BASE = Path(sys.executable).resolve().parent
+    RES = Path(getattr(sys, "_MEIPASS", str(BASE)))
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+else:
+    BASE = Path(__file__).resolve().parent
+    RES = BASE
 CONFIG_PATH = BASE / "config.json"
 TASK_NAME = "SteamCommunityTool"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -51,7 +61,9 @@ HOSTS_BEGIN = "# >>> SteamTool BEGIN (managed by steam_tool.py) >>>"
 HOSTS_END = "# <<< SteamTool END <<<"
 
 LOG_PATH = BASE / "logs" / "steamhostpicker.log"
-DASH_HTML_PATH = BASE / "dashboard.html"
+DASH_HTML_PATH = RES / "dashboard.html"
+if not DASH_HTML_PATH.exists():
+    DASH_HTML_PATH = BASE / "dashboard.html"
 
 STEAM_DOMAINS = [
     "api.steampowered.com",
@@ -312,14 +324,18 @@ def is_admin():
 
 def elevate():
     """以管理员身份重启自身；用 pythonw 启动，避免弹控制台黑框。"""
-    exe = sys.executable
-    if exe.lower().endswith("python.exe"):
-        w = Path(exe).with_name("pythonw.exe")
-        if w.exists():
-            exe = str(w)
-    argv = [str(Path(__file__).resolve())] + sys.argv[1:]
-    params = subprocess.list2cmdline(argv)
     try:
+        if FROZEN:
+            params = subprocess.list2cmdline(sys.argv[1:])
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, str(BASE), 1)
+            return rc > 32
+        exe = sys.executable
+        if exe.lower().endswith("python.exe"):
+            w = Path(exe).with_name("pythonw.exe")
+            if w.exists():
+                exe = str(w)
+        argv = [str(Path(__file__).resolve())] + sys.argv[1:]
+        params = subprocess.list2cmdline(argv)
         rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, str(BASE), 1)
         return rc > 32
     except Exception:
@@ -1090,10 +1106,11 @@ def print_result(chosen):
 # ---------------------------------------------------------------------------
 
 def find_openssl():
-    """优先用项目自带的 openssl（bin/openssl），再退回系统 PATH / Git 自带。"""
-    bundled = BASE / "bin" / "openssl" / "openssl.exe"
-    if bundled.exists():
-        return str(bundled)
+    """优先用内置 openssl（打包进 exe 的 _MEIPASS 或项目 bin/openssl），再退回系统 PATH / Git。"""
+    for base in (RES, BASE):
+        bundled = base / "bin" / "openssl" / "openssl.exe"
+        if bundled.exists():
+            return str(bundled)
     p = shutil.which("openssl")
     if p:
         return p
@@ -1133,9 +1150,14 @@ def ensure_certs(extra_domains=None):
             required.add(d.lower())
 
     openssl = find_openssl()
-    conf = BASE / "bin" / "openssl" / "openssl.cnf"
+    conf = None
+    for base in (RES, BASE):
+        cand = base / "bin" / "openssl" / "openssl.cnf"
+        if cand.exists():
+            conf = cand
+            break
     env = dict(os.environ)
-    if conf.exists():
+    if conf is not None:
         env["OPENSSL_CONF"] = str(conf)
 
     def run(args):
@@ -1292,7 +1314,12 @@ def setup_autostart(cfg):
             py = w
 
     if enabled:
-        tr = '"%s" "%s" --daemon' % (py, script)
+        if FROZEN:
+            tr = '"%s" --daemon' % sys.executable
+            run_stmt = '"""%s"" --daemon"' % sys.executable
+        else:
+            tr = '"%s" "%s" --daemon' % (py, script)
+            run_stmt = '"""%s"" ""%s"" --daemon"' % (py, script)
         try:
             r = subprocess.run(
                 ["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/TR", tr, "/SC", "ONLOGON", "/RL", "HIGHEST"],
@@ -1312,7 +1339,7 @@ def setup_autostart(cfg):
             vbs.write_text(
                 'Set WshShell = CreateObject("WScript.Shell")\r\n'
                 'WshShell.CurrentDirectory = "%s"\r\n'
-                'WshShell.Run """%s"" ""%s"" --daemon", 0, False\r\n' % (BASE, py, script),
+                'WshShell.Run %s, 0, False\r\n' % (BASE, run_stmt),
                 encoding="ascii", errors="ignore",
             )
             _remove_old_startup()
@@ -2102,14 +2129,17 @@ async def _restart_service():
     log("仪表盘: 重启服务")
     await asyncio.sleep(0.5)
     try:
-        exe = sys.executable
-        if exe.lower().endswith("python.exe"):
-            w = Path(exe).with_name("pythonw.exe")
-            if w.exists():
-                exe = str(w)
+        if FROZEN:
+            cmd = [sys.executable, "--daemon", "--no-hosts"]
+        else:
+            exe = sys.executable
+            if exe.lower().endswith("python.exe"):
+                w = Path(exe).with_name("pythonw.exe")
+                if w.exists():
+                    exe = str(w)
+            cmd = [exe, str(Path(__file__).resolve()), "--daemon", "--no-hosts"]
         subprocess.Popen(
-            [exe, str(Path(__file__).resolve()), "--daemon", "--no-hosts"],
-            cwd=str(BASE), creationflags=0x00000008 | NO_WINDOW, close_fds=True,
+            cmd, cwd=str(BASE), creationflags=0x00000008 | NO_WINDOW, close_fds=True,
         )
     except Exception as e:
         log("重启失败: %s" % e)

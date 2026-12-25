@@ -66,13 +66,16 @@ flowchart LR
 
 **方式一：下载 Release（推荐）**
 
-从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.3.zip`，解压后：
+从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载单文件 `SteamHostPicker.exe`（或源码包 `SteamHostPicker-v1.0.0.zip`）：
 
-1. 双击 `start.cmd`（首次会弹 UAC 请求管理员权限，完成写入 hosts、注册开机自启）
-2. 双击 `dashboard.cmd` 打开仪表盘
-3. 重启一次 Steam 客户端使 hosts 生效
+1. 把 `SteamHostPicker.exe` 放到一个可写目录（如 `D:\Tools\SteamHostPicker\`），双击运行；首次会弹 UAC 请求管理员权限
+2. 程序会在 exe 同目录生成 `config.json`、`certs/`、`logs/`、`hosts_backup/`，写入 hosts、注册开机自启、启动反代与仪表盘
+3. 浏览器打开 **http://127.0.0.1:8765**（或命令行运行 `SteamHostPicker.exe --open`）
+4. 重启一次 Steam 客户端使 hosts 生效
 
-**方式二：克隆仓库**
+> 单文件 exe 已内置 Python 运行时、`dashboard.html` 与 openssl，无需安装 Python、Git 或 OpenSSL。
+
+**方式二：克隆仓库 / 源码运行**
 
 ```bash
 git clone https://github.com/xinbaji/SteamHostPicker.git
@@ -84,6 +87,16 @@ python steam_tool.py          # 启动反代与仪表盘（常驻）
 启动后打开 **http://127.0.0.1:8765** 进入仪表盘（或双击 `dashboard.cmd`）。
 
 > 写入 hosts 与注册计划任务需要管理员权限，脚本会自动请求提权（弹一次 UAC）；反代与仪表盘本身不需要管理员。
+
+**自行构建单文件 exe**
+
+```bash
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --clean --onefile --noconsole --name SteamHostPicker ^
+  --add-data "dashboard.html;." --add-data "bin/openssl;bin/openssl" steam_tool.py
+```
+
+推送 `v*` 标签时，GitHub Actions（`.github/workflows/release.yml`）会自动构建 exe、做冒烟测试并发布 Release。
 
 **双击脚本**
 
@@ -181,8 +194,11 @@ SteamHostPicker/
 ├── dashboard.html     # 仪表盘前端（单文件、零依赖）
 ├── bin/
 │   └── openssl/       # 内置 openssl.exe、依赖 DLL 与 openssl.cnf（生成证书用，无需系统安装）
-├── start.cmd          # 双击启动脚本
-├── dashboard.cmd      # 双击打开仪表盘
+├── .github/
+│   └── workflows/
+│       └── release.yml # 推送 v* 标签时自动构建 exe 并发布 Release
+├── start.cmd          # 双击启动脚本（源码方式）
+├── dashboard.cmd      # 双击打开仪表盘（源码方式）
 ├── docs/
 │   └── dashboard.png  # 仪表盘截图
 ├── README.md

@@ -1,0 +1,51 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build single-file exe
+        run: python -m PyInstaller --noconfirm --clean --onefile --noconsole --name SteamHostPicker --add-data "dashboard.html;." --add-data "bin/openssl;bin/openssl" steam_tool.py
+
+      - name: Smoke test exe
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\SteamHostPicker.exe")) { throw "exe not built" }
+          $p = Start-Process -FilePath "dist\SteamHostPicker.exe" -ArgumentList "--help" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "exe --help failed with exit code $($p.ExitCode)" }
+          Get-Item "dist\SteamHostPicker.exe" | Select-Object Name, Length
+
+      - name: Package source zip
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          git archive --format=zip -o "SteamHostPicker-$tag.zip" HEAD
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: SteamHostPicker ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/SteamHostPicker.exe
+            SteamHostPicker-${{ github.ref_name }}.zip

@@ -6,6 +6,8 @@ hosts_backup/
 config.json
 state.json
 dist/
+build/
+*.spec
 
 # Python
 __pycache__/
