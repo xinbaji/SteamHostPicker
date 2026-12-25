@@ -73,7 +73,7 @@ flowchart LR
 3. 浏览器打开 **http://127.0.0.1:8765**（或命令行运行 `SteamHostPicker.exe --open`）
 4. 重启一次 Steam 客户端使 hosts 生效
 
-> 单文件 exe 已内置 Python 运行时、`dashboard.html` 与 openssl，无需安装 Python、Git 或 OpenSSL。
+> 单文件 exe 已内置 Python 运行时、`dashboard.html` 与 openssl，无需安装 Python、Git 或 OpenSSL；首次运行会把 `dashboard.html` 与 `bin/openssl/` 释放到 exe 同目录，已存在则直接复用。
 
 **方式二：克隆仓库 / 源码运行**
 

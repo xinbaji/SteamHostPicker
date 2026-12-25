@@ -43,7 +43,23 @@ except ImportError:
 FROZEN = getattr(sys, "frozen", False)
 if FROZEN:
     BASE = Path(sys.executable).resolve().parent
-    RES = Path(getattr(sys, "_MEIPASS", str(BASE)))
+    _MEI = Path(getattr(sys, "_MEIPASS", str(BASE)))
+    # 内置资源释放到 exe 同目录；已存在则直接复用，不在临时目录里使用
+    try:
+        src_dash = _MEI / "dashboard.html"
+        if src_dash.exists() and not (BASE / "dashboard.html").exists():
+            shutil.copy2(src_dash, BASE / "dashboard.html")
+        src_ssl = _MEI / "bin" / "openssl"
+        if src_ssl.is_dir():
+            dst_ssl = BASE / "bin" / "openssl"
+            dst_ssl.mkdir(parents=True, exist_ok=True)
+            for f in src_ssl.iterdir():
+                if f.is_file() and not (dst_ssl / f.name).exists():
+                    shutil.copy2(f, dst_ssl / f.name)
+        RES = BASE if ((BASE / "dashboard.html").exists()
+                       and (BASE / "bin" / "openssl" / "openssl.exe").exists()) else _MEI
+    except Exception:
+        RES = _MEI
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
