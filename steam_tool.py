@@ -44,18 +44,19 @@ FROZEN = getattr(sys, "frozen", False)
 if FROZEN:
     BASE = Path(sys.executable).resolve().parent
     _MEI = Path(getattr(sys, "_MEIPASS", str(BASE)))
-    # 内置资源释放到 exe 同目录；已存在则直接复用，不在临时目录里使用
+    # 内置资源释放到 exe 同目录；内容相同直接复用，不同（升级）则覆盖
     try:
-        src_dash = _MEI / "dashboard.html"
-        if src_dash.exists() and not (BASE / "dashboard.html").exists():
-            shutil.copy2(src_dash, BASE / "dashboard.html")
+        pairs = [(_MEI / "dashboard.html", BASE / "dashboard.html")]
         src_ssl = _MEI / "bin" / "openssl"
         if src_ssl.is_dir():
-            dst_ssl = BASE / "bin" / "openssl"
-            dst_ssl.mkdir(parents=True, exist_ok=True)
-            for f in src_ssl.iterdir():
-                if f.is_file() and not (dst_ssl / f.name).exists():
-                    shutil.copy2(f, dst_ssl / f.name)
+            pairs += [(f, BASE / "bin" / "openssl" / f.name) for f in src_ssl.iterdir() if f.is_file()]
+        for src, dst in pairs:
+            if not src.exists():
+                continue
+            if dst.exists() and dst.stat().st_size == src.stat().st_size and dst.read_bytes() == src.read_bytes():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
         RES = BASE if ((BASE / "dashboard.html").exists()
                        and (BASE / "bin" / "openssl" / "openssl.exe").exists()) else _MEI
     except Exception:
@@ -2287,6 +2288,12 @@ async def _restart_service():
     os._exit(0)
 
 
+async def _shutdown_service():
+    log("仪表盘: 关闭服务，退出本地反代并结束进程")
+    await asyncio.sleep(0.5)
+    os._exit(0)
+
+
 async def dashboard_handler(reader, writer):
     try:
         head = await read_head(reader)
@@ -2364,6 +2371,11 @@ async def dashboard_handler(reader, writer):
             else:
                 _schedule_tune(_task_retune_all, "调优")
                 await send("200 OK", json.dumps({"ok": True, "message": "已开始重新调优"}))
+            return
+
+        if method == "POST" and path == "/api/shutdown":
+            asyncio.create_task(_shutdown_service())
+            await send("200 OK", json.dumps({"ok": True, "message": "服务已关闭"}))
             return
 
         if method == "POST" and path == "/api/restart":

@@ -48,6 +48,8 @@ input{font:inherit}
 .btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
 .btn.danger{color:var(--fail);border-color:#fecdca}
 .btn.danger:hover{background:var(--fail-soft)}
+.btn.danger-solid{background:var(--fail);border-color:var(--fail);color:#fff}
+.btn.danger-solid:hover{background:#912018;border-color:#912018}
 .btn.ghost{border-color:transparent;background:transparent;color:var(--text-2)}
 .btn.ghost:hover{background:var(--surface-2)}
 .btn[disabled]{opacity:.55;cursor:not-allowed;transform:none}
@@ -156,6 +158,10 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .toast.warn{background:#93370d}
 .toast.fail{background:#912018}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+.bye{position:fixed;inset:0;background:var(--bg);z-index:100;display:grid;place-items:center;padding:24px}
+.bye-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:26px 32px;text-align:center;max-width:420px}
+.bye-card h2{margin:0 0 8px;font-size:18px;font-weight:650}
+.bye-card p{margin:0;font-size:13px;color:var(--text-2);line-height:1.7}
 </style>
 </head>
 <body>
@@ -171,6 +177,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     <div class="actions">
       <button id="btn-retune" class="btn primary" type="button">重新调优</button>
       <button id="btn-restart" class="btn danger" type="button">重启服务</button>
+      <button id="btn-shutdown" class="btn danger-solid" type="button">关闭服务</button>
       <button id="btn-refresh" class="btn ghost" type="button">刷新</button>
     </div>
   </div>
@@ -253,7 +260,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 (function(){
   'use strict';
   var $ = function(id){ return document.getElementById(id); };
-  var state = { status:null, filter:'all', lastTable:'', lastCfg:'', logAuto:true, restarting:false, busy:false, wasRunning:false, lastPid:null, accelBusy:false };
+  var state = { status:null, filter:'all', lastTable:'', lastCfg:'', logAuto:true, restarting:false, busy:false, wasRunning:false, lastPid:null, accelBusy:false, shuttingDown:false };
 
   var KIND_LABEL = {steam:'Steam', github:'GitHub', docker:'Docker', gog:'GOG', ubisoft:'Ubisoft', community:'反代', other:'其他'};
   var KIND_ORDER = {steam:0, github:1, docker:2, gog:3, ubisoft:4, community:5, other:6};
@@ -635,10 +642,11 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     var s = state.status;
     var running = !!(s && s.retune && s.retune.running);
     var b = $('btn-retune');
-    b.disabled = running || state.busy || state.restarting;
+    b.disabled = running || state.busy || state.restarting || state.shuttingDown;
     b.textContent = running ? '调优中...' : '重新调优';
-    $('btn-restart').disabled = state.restarting;
-    $('btn-refresh').disabled = state.restarting;
+    $('btn-restart').disabled = state.restarting || state.shuttingDown;
+    $('btn-shutdown').disabled = state.restarting || state.shuttingDown;
+    $('btn-refresh').disabled = state.restarting || state.shuttingDown;
   }
 
   function renderStatus(s){
@@ -743,8 +751,31 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     }
   }
 
+  async function doShutdown(){
+    if(state.restarting || state.shuttingDown) return;
+    if(!confirm('确定关闭服务？\n关闭后本地反代与仪表盘都会停止，需要重新启动 SteamHostPicker 才能恢复。')) return;
+    state.shuttingDown = true;
+    updateButtons();
+    try{
+      var r = await fetch('/api/shutdown', {method:'POST'});
+      var d = await r.json();
+      if(!d.ok) throw new Error(d.message || '关闭失败');
+    }catch(e){
+      state.shuttingDown = false;
+      updateButtons();
+      toast('关闭服务请求失败', 'fail');
+      return;
+    }
+    clearInterval(pollTimer);
+    var mask = document.createElement('div');
+    mask.className = 'bye';
+    mask.innerHTML = '<div class="bye-card"><h2>服务已关闭</h2><p>本地反代、hosts 定时刷新与仪表盘都已停止。<br>重新运行 SteamHostPicker 即可再次启动。</p></div>';
+    document.body.appendChild(mask);
+  }
+
   $('btn-retune').addEventListener('click', doRetune);
   $('btn-restart').addEventListener('click', doRestart);
+  $('btn-shutdown').addEventListener('click', doShutdown);
   $('btn-refresh').addEventListener('click', function(){
     state.lastCfg = '';
     refreshStatus();
@@ -757,16 +788,16 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   });
 
   async function tick(){
-    if(document.hidden) return;
+    if(document.hidden || state.shuttingDown) return;
     await refreshStatus();
     if(state.logAuto) await refreshLogs();
   }
 
   refreshStatus();
   refreshLogs();
-  setInterval(tick, 4000);
+  var pollTimer = setInterval(tick, 4000);
   document.addEventListener('visibilitychange', function(){
-    if(!document.hidden){ refreshStatus(); if(state.logAuto) refreshLogs(); }
+    if(!document.hidden && !state.shuttingDown){ refreshStatus(); if(state.logAuto) refreshLogs(); }
   });
 })();
 </script>
