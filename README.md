@@ -22,7 +22,7 @@
 ## 功能特性
 
 - **自动获取最新可用 IP**：系统 DNS + 阿里 / 腾讯 DoH（防污染）+ 公开 hosts 仓库（SteamHostSync、GitHub520），直连 `raw.githubusercontent.com` 拉取（失败回退 jsdelivr），带 6 小时本地缓存；所有加速分组（含 Docker / GOG / Ubisoft）走同一套候选来源与选优流程
-- **测速选优**：候选查询、TCP 探测、HTTPS 校验全部并发执行；TCP 按 IP 去重后 3 次探测（至少成功 2 次、取中位延迟），再按排名并发做 HTTPS HEAD 实测，为每个域名挑出真正可用的节点
+- **测速选优**：候选查询、TCP 探测、HTTPS 校验全部并发执行；TCP 按 IP 去重后 3 次探测（至少成功 2 次、取中位延迟），再对每个域名的全部候选并发做 HTTPS HEAD 实测（必须收到 HTTP 响应）；全部异常时重查 DNS/DoH 再测一轮，仍无则沿用历史 IP，不会删除已有 hosts 条目
 - **加速开关（分组管理）**：Steam、GitHub、Docker、GOG、Ubisoft 五组独立开关，默认 Steam / GitHub 开启，Docker / GOG / Ubisoft 关闭；开启时**只对该分组新增域名测速调优**，关闭即只从 hosts 移除，不动其他分组
 - **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速，响应体流式转发（低内存、低延迟）
 - **Docker 加速**：全部走 hosts 优选（不经过本地反代）；`hub.docker.com`、`docs.docker.com`、`login.docker.com` 带可用种子 IP，其余域名按实测结果写入
@@ -66,7 +66,7 @@ flowchart LR
 
 **方式一：下载 Release（推荐）**
 
-从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.2.zip`，解压后：
+从 [Releases](https://github.com/xinbaji/SteamHostPicker/releases) 下载 `SteamHostPicker-v2.1.3.zip`，解压后：
 
 1. 双击 `start.cmd`（首次会弹 UAC 请求管理员权限，完成写入 hosts、注册开机自启）
 2. 双击 `dashboard.cmd` 打开仪表盘
@@ -249,7 +249,7 @@ hosts 源改为直连 `raw.githubusercontent.com` 拉取，失败时才回退 js
 <details>
 <summary><b>数据源来自哪里？</b></summary>
 
-候选 IP 来自：系统 DNS（直连公共 DNS 服务器）、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（直连 raw，失败回退 jsdelivr）、[GitHub520](https://github.com/521xueweihan/GitHub520)（直连 raw，失败回退 jsdelivr）。所有加速分组（Steam、GitHub、Docker、GOG、Ubisoft）都走同一套候选与测速流程，优选结果完全由本机实测决定。
+候选 IP 来自：系统 DNS（直连 223.5.5.5 / 119.29.29.29 / 114.114.114.114 / 8.8.8.8）、阿里云 DoH（`dns.alidns.com`）、腾讯 DoH（`doh.pub`）、[SteamHostSync](https://github.com/Clov614/SteamHostSync)（直连 raw，失败回退 jsdelivr）、[GitHub520](https://github.com/521xueweihan/GitHub520)（直连 raw，失败回退 jsdelivr）。所有加速分组（Steam、GitHub、Docker、GOG、Ubisoft）都走同一套候选与测速流程，优选结果完全由本机实测决定。
 </details>
 
 ## 安全与隐私
