@@ -429,10 +429,10 @@ def _dns_a(name, server, timeout=2.5):
     return ips
 
 
-def system_dns(name, timeout=2.5):
-    """直接向公共 DNS 服务器发 UDP 查询，绕过本机 hosts 与 DNS 缓存，拿真实解析结果。"""
+def system_dns(name, timeout=1.8):
+    """直接向公共 DNS 服务器发 UDP 查询（含 8.8.8.8 / 114），绕过本机 hosts 与缓存。"""
     ips = set()
-    for srv in ("223.5.5.5", "119.29.29.29", "114.114.114.114"):
+    for srv in ("223.5.5.5", "119.29.29.29", "114.114.114.114", "8.8.8.8"):
         try:
             ips |= _dns_a(name, srv, timeout)
         except Exception:
@@ -493,27 +493,37 @@ def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600, log_fail=True):
 
 
 def github_hosts(urls, timeout=10, cache_ttl=6 * 3600):
-    """各 URL 互为镜像：第一个成功拉到的源即返回；全部镜像都失败时才记一条日志。"""
+    """直连与镜像并发拉取，谁先返回可用文本就用谁；全部失败才记一条日志。"""
     urls = list(urls or [])
-    failed = 0
-    for url in urls:
-        text = fetch_hosts_source(url, timeout, cache_ttl, log_fail=False)
-        if not text:
-            failed += 1
-            continue
-        result = {}
-        for line in text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
+    if not urls:
+        return {}
+
+    def _fetch(u):
+        return fetch_hosts_source(u, timeout, cache_ttl, log_fail=False)
+
+    ex = ThreadPoolExecutor(max_workers=min(4, len(urls)))
+    try:
+        futs = [ex.submit(_fetch, u) for u in urls]
+        for fut in as_completed(futs):
+            try:
+                text = fut.result()
+            except Exception:
                 continue
-            parts = line.split()
-            if len(parts) >= 2 and valid_public_ip(parts[0]):
-                result.setdefault(parts[1].lower(), set()).add(parts[0])
-        if result:
-            return result
-        failed += 1
-    if urls and failed == len(urls):
-        log("拉取 hosts 源失败（所有镜像不可用）: %s" % ", ".join(u.rsplit("/", 1)[-1] for u in urls[:2]))
+            if not text:
+                continue
+            result = {}
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split()
+                if len(parts) >= 2 and valid_public_ip(parts[0]):
+                    result.setdefault(parts[1].lower(), set()).add(parts[0])
+            if result:
+                return result
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    log("拉取 hosts 源失败（所有镜像不可用）: %s" % ", ".join(u.rsplit("/", 1)[-1] for u in urls[:2]))
     return {}
 
 
@@ -900,11 +910,11 @@ def _collect_candidates(cfg, groups):
 
 
 def _pick_best(cfg, domains, candidates, timeout=None):
-    """TCP 按 IP 去重测速 -> 每域名按成功次数/延迟排序 -> 按域名并发顺序做 TLS 校验，首个通过即选定。"""
+    """TCP 按 IP 去重测速 -> 每域名按成功次数/延迟排序 -> 全部候选并发做 HTTPS 实测（必须收到 HTTP 响应）。"""
     hcfg = cfg.get("hosts") or {}
     base_timeout = float(hcfg.get("timeout") or 1.2)
     timeout = base_timeout if timeout is None else timeout
-    concurrency = max(1, min(int(hcfg.get("concurrency") or 32), 64))
+    concurrency = max(1, min(int(hcfg.get("concurrency") or 64), 64))
     chosen = {}
     ips = set()
     for d in domains:
@@ -921,7 +931,8 @@ def _pick_best(cfg, domains, candidates, timeout=None):
                     p = None
                 if p is not None:
                     ip_lat[ip] = p
-    shortlists = {}
+    ranked = {}
+    tasks = []
     for d in domains:
         arr = []
         for ip in candidates.get(d, set()):
@@ -929,17 +940,14 @@ def _pick_best(cfg, domains, candidates, timeout=None):
             if p is not None:
                 arr.append((p[0], p[1], ip))
         arr.sort(key=lambda x: (-x[0], x[1]))
-        shortlists[d] = arr[:4]
-
-    # 全部候选并发做 HTTPS 校验，每个域名取排名最靠前的可用节点（避免逐个重试串行等待）
-    tasks = []
-    for d in domains:
-        for rank, (_cnt, med, ip) in enumerate(shortlists.get(d) or []):
+        ranked[d] = arr[:32]
+        for rank, (_cnt, med, ip) in enumerate(ranked[d]):
             tasks.append((d, rank, med, ip))
+
     best = {}
     if tasks:
         with ThreadPoolExecutor(max_workers=min(concurrency, len(tasks))) as ex:
-            futs = {ex.submit(https_ok, ip, d, 3.0): (d, rank, med, ip) for d, rank, med, ip in tasks}
+            futs = {ex.submit(https_ok, ip, d, 3.5): (d, rank, med, ip) for d, rank, med, ip in tasks}
             for fut in as_completed(futs):
                 d, rank, med, ip = futs[fut]
                 try:
@@ -957,6 +965,42 @@ def _pick_best(cfg, domains, candidates, timeout=None):
     return chosen
 
 
+def _history_ips(cfg, domains):
+    """收集历史 IP：当前 state、hosts 标记块、最近 hosts 备份（域名 -> [ip, ...]）。"""
+    wanted = set(d.lower() for d in domains)
+    hist = {}
+
+    def add(d, ip):
+        d = str(d).lower()
+        if d in wanted and valid_public_ip(ip) and ip not in hist.get(d, []):
+            hist.setdefault(d, []).append(ip)
+
+    st = (cfg.get("state") or {}).get("chosen") or {}
+    for d, v in st.items():
+        if isinstance(v, dict) and v.get("ip"):
+            add(d, v["ip"])
+    for d, ip in parse_old_block(read_hosts_text(hosts_path(cfg))).items():
+        add(d, ip)
+    missing = wanted - set(hist.keys())
+    if missing:
+        bdir = BASE / ((cfg.get("hosts") or {}).get("backup_dir") or "hosts_backup")
+        try:
+            baks = sorted(bdir.glob("hosts-*.bak"), key=lambda p: p.stat().st_mtime, reverse=True)[:15]
+        except Exception:
+            baks = []
+        for bak in baks:
+            if not missing:
+                break
+            try:
+                txt = bak.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            for d, ip in parse_old_block(txt).items():
+                add(d, ip)
+            missing = wanted - set(hist.keys())
+    return hist
+
+
 def _select_groups(cfg, groups):
     if not groups:
         return {}
@@ -965,75 +1009,40 @@ def _select_groups(cfg, groups):
         for d in lst:
             if d not in domains:
                 domains.append(d)
+    hist = _history_ips(cfg, domains)
     candidates = _collect_candidates(cfg, groups)
+    for d, ips in hist.items():
+        if d in candidates:
+            candidates[d].update(ips)
+
     chosen = _pick_best(cfg, domains, candidates)
 
-    # 兜底：仍无结果的域名，并发补查（旧 hosts / 旧 state / 系统 DNS / DoH），只接受 HTTPS 实测通过的节点
+    # 仍有域名没选出：补查一轮 DNS/DoH 后对全部候选再测一次
     missing = [d for d in domains if d not in chosen]
-    if not missing:
-        return chosen
-    log("补测域名: %s" % ", ".join(missing))
-    hcfg = cfg.get("hosts") or {}
-    timeout = max(float(hcfg.get("timeout") or 1.2), 3.0)
-    old = parse_old_block(read_hosts_text(hosts_path(cfg)))
-    st_chosen = (cfg.get("state") or {}).get("chosen") or {}
-    workers = max(1, min(int(hcfg.get("concurrency") or 64), 8))
+    if missing:
+        log("补测域名: %s" % ", ".join(missing))
+        for d in missing:
+            try:
+                candidates[d] |= system_dns(d)
+            except Exception:
+                pass
+            try:
+                candidates[d] |= doh_query(d)
+            except Exception:
+                pass
+        chosen.update(_pick_best(cfg, missing, candidates))
+        missing = [d for d in domains if d not in chosen]
 
-    def retry_one(d):
-        cands = set(candidates.get(d) or ())
-        if old.get(d):
-            cands.add(old[d])
-        oc = st_chosen.get(d)
-        if isinstance(oc, dict) and oc.get("ip"):
-            cands.add(oc["ip"])
-        try:
-            cands |= system_dns(d)
-        except Exception:
-            pass
-        try:
-            cands |= doh_query(d)
-        except Exception:
-            pass
-        cands = [ip for ip in cands if valid_public_ip(ip)][:12]
-        if not cands:
-            return d, None
-        arr = []
-        with ThreadPoolExecutor(max_workers=min(6, len(cands))) as ex2:
-            futs = {ex2.submit(tcp_probe, ip, 443, max(timeout, 2.0)): ip for ip in cands}
-            for fut in as_completed(futs):
-                ip = futs[fut]
-                try:
-                    p = fut.result()
-                except Exception:
-                    p = None
-                if p is not None:
-                    arr.append((p[0], p[1], ip))
-        arr.sort(key=lambda x: (-x[0], x[1]))
-        top = arr[:4]
-        if not top:
-            return d, None
-        with ThreadPoolExecutor(max_workers=min(4, len(top))) as ex3:
-            futs = {ex3.submit(https_ok, ip, d, 5): (med, ip) for _cnt, med, ip in top}
-            for fut in as_completed(futs):
-                med, ip = futs[fut]
-                try:
-                    ok = fut.result()
-                except Exception:
-                    ok = False
-                if ok:
-                    return d, (ip, med)
-        return d, None
-
-    failed = []
-    with ThreadPoolExecutor(max_workers=min(workers, len(missing))) as ex:
-        for d, pick in ex.map(retry_one, missing):
-            if pick:
-                chosen[d] = pick
-            else:
-                failed.append(d)
-    if failed:
-        log("本轮 %d 个域名无可用优选 IP，已跳过并沿用原记录/系统 DNS" % len(failed))
+    # 仍无通过 HTTP 实测的节点：沿用历史 IP（不删已有条目）
+    for d in missing:
+        h = hist.get(d) or []
+        if h:
+            chosen[d] = (h[0], 0)
+            log("沿用历史 IP: %s -> %s" % (d, h[0]))
+        else:
+            log("跳过: %s 无可用 IP" % d)
     return chosen
+
 
 
 def update_hosts(cfg, dry_run=False, only_groups=None):
