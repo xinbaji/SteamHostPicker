@@ -158,13 +158,6 @@ DEFAULT_CONFIG = {
         "listen_host": "127.0.0.1",
         "listen_port": 443,
         "community_hosts": ["steamcommunity.com", "www.steamcommunity.com", "raw.githubusercontent.com", "store.steampowered.com"],
-        # 按加速分组控制的额外反代域名：仅在该分组开启时写入 hosts（SNI 阻断、需无 SNI 转发）
-        "group_hosts": {
-            "docker": [
-                "docker.com", "docker.io", "registry-1.docker.io",
-                "index.docker.io", "registry.hub.docker.com",
-            ],
-        },
         "extra_hosts": {
             "raw.githubusercontent.com": [
                 "185.199.111.133", "185.199.110.133", "185.199.108.133", "185.199.109.133",
@@ -173,11 +166,6 @@ DEFAULT_CONFIG = {
                 "23.77.15.30", "184.28.184.117", "23.15.142.182", "23.2.86.121",
                 "23.222.206.106", "23.197.226.96", "184.29.46.118", "23.201.103.62",
             ],
-            "docker.com": ["23.185.0.4"],
-            "docker.io": ["98.80.22.4", "54.146.190.197"],
-            "registry-1.docker.io": ["54.163.9.144", "54.146.190.197", "3.216.164.230"],
-            "index.docker.io": ["34.238.144.20", "32.195.254.228"],
-            "registry.hub.docker.com": ["184.195.94.126"],
         },
         "upstream_ips": [
             "23.33.126.183", "23.46.155.170", "23.46.155.168",

@@ -25,7 +25,7 @@
 - **测速选优**：候选查询、TCP 探测、HTTPS 校验全部并发执行；TCP 按 IP 去重后 3 次探测（至少成功 2 次、取中位延迟），再按排名并发做 HTTPS HEAD 实测，为每个域名挑出真正可用的节点
 - **加速开关（分组管理）**：Steam、GitHub、Docker、GOG、Ubisoft 五组独立开关，默认 Steam / GitHub 开启，Docker / GOG / Ubisoft 关闭；开启时**只对该分组新增域名测速调优**，关闭即只从 hosts 移除，不动其他分组
 - **Steam 社区 / 创意工坊 / 商店本地反代**：解决 `steamcommunity.com` 与 `store.steampowered.com` 的 SNI 阻断，本地终止 TLS 后以「无 SNI + Host 头」直连 Akamai 上游；上游多 IP 池 + 并发竞速，响应体流式转发（低内存、低延迟）
-- **Docker 加速**：`hub.docker.com`、`docs.docker.com`、`login.docker.com` 走 hosts 优选（内置可用种子 IP）；`docker.com`、`docker.io`、`registry-1.docker.io`、`index.docker.io`、`registry.hub.docker.com` 为 SNI 阻断，开启 Docker 加速时自动纳入本地反代（`proxy.group_hosts`，关闭即移除）
+- **Docker 加速**：全部走 hosts 优选（不经过本地反代）；`hub.docker.com`、`docs.docker.com`、`login.docker.com` 带可用种子 IP，其余域名按实测结果写入
 - **GitHub 及分域名优选**：`github.com`、`api.github.com`、`gist.github.com`、`codeload.github.com`、`avatars` / `objects` / `raw` 等 40 个域名统一优选；`raw.githubusercontent.com` 同属 SNI 阻断，自动接入反代
 - **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份（仅保留最近 20 份），内容未变化不写盘，不触碰其他条目
 - **本地仪表盘**：浅色专业风格、单文件零依赖；连接状态、测速结果、配置、日志一屏查看；加速开关、自动调优开关、可编辑设置（超时 / 并发 / 刷新间隔 / 仪表盘端口 / 自定义访问域名）、重新调优、重启服务、一键打开备份与日志文件夹
@@ -151,8 +151,7 @@ python steam_tool.py [参数]
 | `auto_retune` | `true` | 连接检测异常时自动对对应域名重新调优 |
 | `proxy.enabled` | `true` | 是否启用本地反代 |
 | `proxy.listen_host` / `listen_port` | `127.0.0.1` / `443` | 反代监听地址。端口需保持 `443`：客户端只连 443，改了无法接管 |
-| `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com`、`store.steampowered.com` | 固定走本地反代的域名 |
-| `proxy.group_hosts` | `docker` → `docker.com`、`docker.io`、`registry-1.docker.io`、`index.docker.io`、`registry.hub.docker.com` | 按加速分组启用的反代域名（分组关闭即从 hosts 移除） |
+| `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com`、`store.steampowered.com` | 走本地反代的域名 |
 | `proxy.upstream_ips` | 6 个 Akamai 节点 | 社区反代上游池 |
 | `proxy.extra_hosts` | `raw.githubusercontent.com` → 4 个 GitHub IP；`store.steampowered.com` → 8 个 Akamai IP | 按域名指定专属上游池（并发竞速，自动刷新候选） |
 | `hosts.sources` | `doh` / `system_dns` / `github_hosts` | 候选 IP 来源开关 |
