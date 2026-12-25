@@ -1024,12 +1024,15 @@ def _select_groups(cfg, groups):
                     return d, (ip, med)
         return d, None
 
+    failed = []
     with ThreadPoolExecutor(max_workers=min(workers, len(missing))) as ex:
         for d, pick in ex.map(retry_one, missing):
             if pick:
                 chosen[d] = pick
             else:
-                log("警告: %s 无可用 IP，将回退系统 DNS" % d)
+                failed.append(d)
+    if failed:
+        log("本轮 %d 个域名无可用优选 IP，已跳过并沿用原记录/系统 DNS" % len(failed))
     return chosen
 
 
