@@ -1,17 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Steam 工具箱：hosts 自动获取 + 测速选优 + 社区本地反代 + 开机自启
+"""SteamHostPicker：hosts 自动获取 + 测速选优 + 本地反代 + 加速开关 + 本地仪表盘
 
 用法:
   python steam_tool.py              # 更新 hosts 后常驻运行（会请求管理员权限）
   python steam_tool.py --once       # 只更新 hosts 并设置开机自启，不常驻
   python steam_tool.py --dry-run    # 只测速并打印优选结果，不修改任何系统设置
   python steam_tool.py --status     # 查看当前状态
+  python steam_tool.py --open       # 打开仪表盘页面
   python steam_tool.py --no-hosts   # 本次跳过 hosts 更新
   python steam_tool.py --no-proxy   # 本次不启动反代
   python steam_tool.py --no-elevate # 不自动请求管理员权限
   python steam_tool.py --daemon     # 守护模式（计划任务使用）
 
-配置文件: 同目录 config.yaml
+配置文件: 同目录 config.json（配置与最近一次调优记录合一）
 """
 import argparse
 import asyncio
@@ -31,6 +32,7 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -39,23 +41,115 @@ try:
 except ImportError:
     winreg = None
 
-try:
-    import yaml
-except ImportError:
-    print("缺少 PyYAML，请先执行: python -m pip install pyyaml")
-    raise
-
 BASE = Path(__file__).resolve().parent
-CONFIG_PATH = BASE / "config.yaml"
+CONFIG_PATH = BASE / "config.json"
+LEGACY_CONFIG_PATH = BASE / "config.yaml"
+LEGACY_STATE_PATH = BASE / "state.json"
 TASK_NAME = "SteamCommunityTool"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 HOSTS_BEGIN = "# >>> SteamTool BEGIN (managed by steam_tool.py) >>>"
 HOSTS_END = "# <<< SteamTool END <<<"
 
-LOG_PATH = BASE / "logs" / "steam_tool.log"
-STATE_PATH = BASE / "state.json"
+LOG_PATH = BASE / "logs" / "steamhostpicker.log"
 DASH_HTML_PATH = BASE / "dashboard.html"
+
+STEAM_DOMAINS = [
+    "api.steampowered.com",
+    "help.steampowered.com",
+    "login.steampowered.com",
+    "checkout.steampowered.com",
+    "store.akamai.steamstatic.com",
+    "cdn.akamai.steamstatic.com",
+    "community.akamai.steamstatic.com",
+    "steamcdn-a.akamaihd.net",
+    "steamcommunity-a.akamaihd.net",
+    "steamuserimages-a.akamaihd.net",
+    "steamstore-a.akamaihd.net",
+    "steamgames.com",
+    "steam-chat.com",
+    "media.steampowered.com",
+    "community.cloudflare.steamstatic.com",
+    "community.fastly.steamstatic.com",
+]
+
+GITHUB_DOMAINS = [
+    "alive.github.com",
+    "api.github.com",
+    "api.individual.githubcopilot.com",
+    "avatars.githubusercontent.com",
+    "avatars0.githubusercontent.com",
+    "avatars1.githubusercontent.com",
+    "avatars2.githubusercontent.com",
+    "avatars3.githubusercontent.com",
+    "avatars4.githubusercontent.com",
+    "avatars5.githubusercontent.com",
+    "camo.githubusercontent.com",
+    "central.github.com",
+    "cloud.githubusercontent.com",
+    "codeload.github.com",
+    "collector.github.com",
+    "desktop.githubusercontent.com",
+    "favicons.githubusercontent.com",
+    "gist.github.com",
+    "github-cloud.s3.amazonaws.com",
+    "github-com.s3.amazonaws.com",
+    "github-production-release-asset-2e65be.s3.amazonaws.com",
+    "github-production-repository-file-5c1aeb.s3.amazonaws.com",
+    "github-production-user-asset-6210df.s3.amazonaws.com",
+    "github.blog",
+    "github.com",
+    "github.community",
+    "github.dev",
+    "github.githubassets.com",
+    "github.global.ssl.fastly.net",
+    "github.io",
+    "github.map.fastly.net",
+    "githubstatus.com",
+    "live.github.com",
+    "media.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "pipelines.actions.githubusercontent.com",
+    "private-user-images.githubusercontent.com",
+    "user-images.githubusercontent.com",
+    "vscode.dev",
+    "education.github.com",
+]
+
+DOCKER_DOMAINS = [
+    "docker.com",
+    "hub.docker.com",
+    "docs.docker.com",
+    "login.docker.com",
+    "registry.hub.docker.com",
+    "docker.io",
+    "registry-1.docker.io",
+    "index.docker.io",
+]
+
+GOG_DOMAINS = [
+    "auth.gog.com",
+    "www.gogalaxy.com",
+    "remote-config.gog.com",
+    "insights-collector.gog.com",
+    "gameplay.gog.com",
+    "gamesdb.gog.com",
+    "external-accounts.gog.com",
+    "www.gog.com",
+]
+
+UBISOFT_DOMAINS = [
+    "static1.cdn.ubi.com",
+    "static2.cdn.ubi.com",
+    "static3.cdn.ubi.com",
+]
+
+_SHS = "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/"
+
+
+def _shs_urls(name):
+    return [_SHS + name, "https://api.github.com/repos/Clov614/SteamHostSync/contents/" + name]
+
 
 DEFAULT_CONFIG = {
     "autostart": True,
@@ -80,91 +174,50 @@ DEFAULT_CONFIG = {
         ],
     },
     "hosts": {
-        "enabled": True,
-        "domains": [
-            "api.steampowered.com",
-            "help.steampowered.com",
-            "login.steampowered.com",
-            "checkout.steampowered.com",
-            "store.akamai.steamstatic.com",
-            "cdn.akamai.steamstatic.com",
-            "community.akamai.steamstatic.com",
-            "steamcdn-a.akamaihd.net",
-            "steamcommunity-a.akamaihd.net",
-            "steamuserimages-a.akamaihd.net",
-            "steamstore-a.akamaihd.net",
-            "steamgames.com",
-            "steam-chat.com",
-            "media.steampowered.com",
-            "community.cloudflare.steamstatic.com",
-            "community.fastly.steamstatic.com",
-        ],
         "sources": {"doh": True, "system_dns": True, "github_hosts": True},
-        "github_hosts_urls": [
-            "https://fastly.jsdelivr.net/gh/Clov614/SteamHostSync@main/Hosts_steam",
-            "https://api.github.com/repos/Clov614/SteamHostSync/contents/Hosts_steam",
-        ],
         "timeout": 1.2,
         "concurrency": 16,
         "refresh_hours": 6,
         "backup_dir": "hosts_backup",
         "hosts_file": "",
     },
-    "github": {
-        "enabled": True,
-        "domains": [
-            "alive.github.com",
-            "api.github.com",
-            "api.individual.githubcopilot.com",
-            "avatars.githubusercontent.com",
-            "avatars0.githubusercontent.com",
-            "avatars1.githubusercontent.com",
-            "avatars2.githubusercontent.com",
-            "avatars3.githubusercontent.com",
-            "avatars4.githubusercontent.com",
-            "avatars5.githubusercontent.com",
-            "camo.githubusercontent.com",
-            "central.github.com",
-            "cloud.githubusercontent.com",
-            "codeload.github.com",
-            "collector.github.com",
-            "desktop.githubusercontent.com",
-            "favicons.githubusercontent.com",
-            "gist.github.com",
-            "github-cloud.s3.amazonaws.com",
-            "github-com.s3.amazonaws.com",
-            "github-production-release-asset-2e65be.s3.amazonaws.com",
-            "github-production-repository-file-5c1aeb.s3.amazonaws.com",
-            "github-production-user-asset-6210df.s3.amazonaws.com",
-            "github.blog",
-            "github.com",
-            "github.community",
-            "github.githubassets.com",
-            "github.global.ssl.fastly.net",
-            "github.io",
-            "github.map.fastly.net",
-            "githubstatus.com",
-            "live.github.com",
-            "media.githubusercontent.com",
-            "objects.githubusercontent.com",
-            "pipelines.actions.githubusercontent.com",
-            "private-user-images.githubusercontent.com",
-            "user-images.githubusercontent.com",
-            "vscode.dev",
-            "education.github.com",
-        ],
-        "sources": {"doh": True, "system_dns": True, "github520": True},
-        "github520_urls": [
-            "https://raw.hellogithub.com/hosts",
-            "https://fastly.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts",
-        ],
+    "acceleration": {
+        "steam": {
+            "enabled": True,
+            "domains": STEAM_DOMAINS,
+            "urls": _shs_urls("Hosts_steam"),
+        },
+        "github": {
+            "enabled": True,
+            "domains": GITHUB_DOMAINS,
+            "urls": [
+                "https://raw.hellogithub.com/hosts",
+                "https://fastly.jsdelivr.net/gh/521xueweihan/GitHub520@main/hosts",
+            ],
+        },
+        "docker": {
+            "enabled": False,
+            "domains": DOCKER_DOMAINS,
+            "urls": _shs_urls("Hosts_docker"),
+        },
+        "gog": {
+            "enabled": False,
+            "domains": GOG_DOMAINS,
+            "urls": _shs_urls("Hosts_gog"),
+        },
+        "ubisoft": {
+            "enabled": False,
+            "domains": UBISOFT_DOMAINS,
+            "urls": _shs_urls("Hosts_ubisoft"),
+        },
     },
     "dashboard": {
         "enabled": True,
         "host": "127.0.0.1",
         "port": 8765,
     },
-    "log_file": "logs/steam_tool.log",
+    "log_file": "logs/steamhostpicker.log",
+    "state": {"updated_at": "", "chosen": {}, "entries": []},
 }
 
 
@@ -200,15 +253,63 @@ def _merge(base, override):
     return out
 
 
+def _migrate_legacy():
+    """把旧版 config.yaml + state.json 合并成新的 config.json 结构。"""
+    out = {}
+    if LEGACY_CONFIG_PATH.exists():
+        try:
+            import yaml
+            old = yaml.safe_load(LEGACY_CONFIG_PATH.read_text(encoding="utf-8")) or {}
+            if isinstance(old, dict):
+                for k in ("autostart", "auto_retune", "proxy", "dashboard"):
+                    if k in old:
+                        out[k] = old[k]
+                h = old.get("hosts") or {}
+                if isinstance(h, dict):
+                    out["hosts"] = {k: v for k, v in h.items() if k not in ("enabled", "domains")}
+                    out["acceleration"] = {"steam": {"enabled": bool(h.get("enabled", True)), "domains": h.get("domains") or []}}
+                g = old.get("github") or {}
+                if isinstance(g, dict):
+                    acc = out.setdefault("acceleration", {})
+                    acc["github"] = {"enabled": bool(g.get("enabled", True)), "domains": g.get("domains") or []}
+                    if g.get("github520_urls"):
+                        acc["github"]["urls"] = g.get("github520_urls")
+        except Exception:
+            pass
+    if LEGACY_STATE_PATH.exists():
+        try:
+            out["state"] = json.loads(LEGACY_STATE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return out
+
+
+def save_config(cfg):
+    try:
+        CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
 def load_config():
-    if not CONFIG_PATH.exists():
-        CONFIG_PATH.write_text(
-            yaml.safe_dump(DEFAULT_CONFIG, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        user_cfg = yaml.safe_load(f) or {}
-    return _merge(DEFAULT_CONFIG, user_cfg)
+    if CONFIG_PATH.exists():
+        try:
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {}
+        return _merge(DEFAULT_CONFIG, raw if isinstance(raw, dict) else {})
+    migrated = _migrate_legacy()
+    cfg = _merge(DEFAULT_CONFIG, migrated)
+    save_config(cfg)
+    for p in (LEGACY_CONFIG_PATH, LEGACY_STATE_PATH):
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception:
+            pass
+    log("已生成 config.json" + ("（由旧配置迁移）" if migrated else ""))
+    return cfg
 
 
 # ---------------------------------------------------------------------------
@@ -550,41 +651,81 @@ def flush_dns():
 
 def save_state(chosen, entries):
     try:
-        data = {
+        cfg = load_config()
+        state = {
             "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "chosen": {d: {"ip": ip, "ms": round(float(ms))} for d, (ip, ms) in chosen.items()},
             "entries": [{"ip": ip, "domain": d} for ip, d in entries],
         }
-        STATE_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg["state"] = state
+        save_config(cfg)
+        CFG["state"] = state
     except Exception:
         pass
 
 
 def read_state():
     try:
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        if CONFIG_PATH.exists():
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("state"), dict):
+                return raw["state"]
+        if LEGACY_STATE_PATH.exists():
+            return json.loads(LEGACY_STATE_PATH.read_text(encoding="utf-8"))
     except Exception:
-        return {}
+        pass
+    return {}
+
+
+def _enabled_groups(cfg):
+    """返回已启用的加速分组：[(name, domains, urls), ...]"""
+    acc = cfg.get("acceleration") or {}
+    out = []
+    if not isinstance(acc, dict):
+        return out
+    for name, g in acc.items():
+        if not isinstance(g, dict):
+            continue
+        if not g.get("enabled", True):
+            continue
+        doms = [str(d).lower() for d in (g.get("domains") or []) if d]
+        if not doms:
+            continue
+        out.append((name, doms, list(g.get("urls") or [])))
+    return out
+
+
+def _all_group_domains(cfg):
+    acc = cfg.get("acceleration") or {}
+    out = set()
+    if isinstance(acc, dict):
+        for g in acc.values():
+            if isinstance(g, dict):
+                out |= set(str(d).lower() for d in (g.get("domains") or []) if d)
+    return out
 
 
 def update_hosts(cfg, dry_run=False):
     """自动获取候选 IP -> 测速 -> 选优 -> 写入 hosts 标记块。返回 (chosen, entries)。"""
     hcfg = cfg.get("hosts") or {}
-    gcfg = cfg.get("github") or {}
     pcfg = cfg.get("proxy") or {}
-    steam_domains = [d.lower() for d in (hcfg.get("domains") or [])] if hcfg.get("enabled", True) else []
-    github_domains = [d.lower() for d in (gcfg.get("domains") or [])] if gcfg.get("enabled", True) else []
+    groups = _enabled_groups(cfg)
     domains = []
-    for d in steam_domains + github_domains:
-        if d not in domains:
-            domains.append(d)
+    for _n, lst, _u in groups:
+        for d in lst:
+            if d not in domains:
+                domains.append(d)
     community = [d.lower() for d in (pcfg.get("community_hosts") or [])]
-    managed = set(domains) | set(community)
+    managed = set(domains) | set(community) | _all_group_domains(cfg)
     path = hosts_path(cfg)
     backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
     timeout = float(hcfg.get("timeout") or 1.2)
     concurrency = int(hcfg.get("concurrency") or 16)
-    drop_github520 = bool(gcfg.get("enabled", True))
+    drop_github520 = True
+    try:
+        drop_github520 = bool(((cfg.get("acceleration") or {}).get("github") or {}).get("enabled", True))
+    except Exception:
+        pass
 
     # 1) 读取现有 hosts 块（探测期间不改 hosts，避免出现解析真空）
     text0 = read_hosts_text(path)
@@ -592,8 +733,9 @@ def update_hosts(cfg, dry_run=False):
 
     # 2) 收集候选 IP
     candidates = {d: set() for d in domains}
+    sources = hcfg.get("sources") or {}
 
-    def collect(dom_list, sources):
+    def collect(dom_list):
         if sources.get("system_dns", True):
             for d in dom_list:
                 candidates[d] |= system_dns(d)
@@ -608,21 +750,19 @@ def update_hosts(cfg, dry_run=False):
                         except Exception:
                             pass
 
-    collect(steam_domains, hcfg.get("sources") or {})
-    collect(github_domains, gcfg.get("sources") or {})
+    for _n, lst, _u in groups:
+        collect(lst)
 
-    if (hcfg.get("sources") or {}).get("github_hosts", True):
-        gh = github_hosts(hcfg.get("github_hosts_urls") or [])
-        for d in domains:
-            candidates[d] |= gh.get(d, set())
-    if gcfg.get("enabled", True) and (gcfg.get("sources") or {}).get("github520", True):
-        urls = gcfg.get("github520_urls") or []
-        if not urls and gcfg.get("github520_url"):
-            urls = [gcfg.get("github520_url")]
-        if urls:
-            gh2 = github_hosts(urls)
-            for d in domains:
-                candidates[d] |= gh2.get(d, set())
+    if sources.get("github_hosts", True):
+        for _n, lst, urls in groups:
+            if not urls:
+                continue
+            try:
+                gh = github_hosts(urls)
+            except Exception:
+                gh = {}
+            for d in lst:
+                candidates[d] |= gh.get(d, set())
 
     # 3) TCP 443 并发测速（3 次探测，记录成功次数与中位延迟）
     lat = {}
@@ -744,6 +884,10 @@ def print_result(chosen):
 # ---------------------------------------------------------------------------
 
 def find_openssl():
+    """优先用项目自带的 openssl（bin/openssl），再退回系统 PATH / Git 自带。"""
+    bundled = BASE / "bin" / "openssl" / "openssl.exe"
+    if bundled.exists():
+        return str(bundled)
     p = shutil.which("openssl")
     if p:
         return p
@@ -1292,10 +1436,20 @@ async def handle_client(client_reader, client_writer):
 
 async def refresh_loop(cfg, hours):
     while True:
-        await asyncio.sleep(hours * 3600)
+        try:
+            h = float((CFG.get("hosts") or {}).get("refresh_hours", hours))
+        except Exception:
+            h = hours
+        if not h or h <= 0:
+            await asyncio.sleep(60)
+            continue
+        await asyncio.sleep(h * 3600)
         log("定时刷新 hosts ...")
         try:
-            chosen, _entries = await asyncio.to_thread(update_hosts, cfg, False)
+            fresh = load_config()
+            CFG.clear()
+            CFG.update(fresh)
+            chosen, _entries = await asyncio.to_thread(update_hosts, fresh, False)
             log("hosts 已刷新，%d 个域名" % len(chosen))
         except Exception as e:
             log("定时刷新 hosts 失败: %s" % e)
@@ -1334,7 +1488,7 @@ def _http_head(host, path, timeout=10):
                 pass
         with socket.create_connection((host, 443), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ss:
-                req = ("HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamTool-Dashboard\r\nConnection: close\r\n\r\n" % (path, host))
+                req = ("HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SteamHostPicker-Dashboard\r\nConnection: close\r\n\r\n" % (path, host))
                 ss.sendall(req.encode("ascii"))
                 data = ss.recv(256)
         ms = round((time.perf_counter() - t0) * 1000)
@@ -1398,8 +1552,11 @@ def build_status(cfg):
     host = pcfg.get("listen_host") or "127.0.0.1"
     port = int(pcfg.get("listen_port") or 443)
     state = read_state()
-    steam_set = set(d.lower() for d in ((cfg.get("hosts") or {}).get("domains") or []))
-    github_set = set(d.lower() for d in ((cfg.get("github") or {}).get("domains") or []))
+    kind_of = {}
+    for name, g in (cfg.get("acceleration") or {}).items():
+        if isinstance(g, dict):
+            for d in (g.get("domains") or []):
+                kind_of[str(d).lower()] = name
     community_set = set(d.lower() for d in (pcfg.get("community_hosts") or []))
     chosen = state.get("chosen") or {}
     entries = []
@@ -1407,12 +1564,8 @@ def build_status(cfg):
         d = (e.get("domain") or "").lower()
         if d in community_set:
             kind = "community"
-        elif d in steam_set:
-            kind = "steam"
-        elif d in github_set:
-            kind = "github"
         else:
-            kind = "other"
+            kind = kind_of.get(d, "other")
         c = chosen.get(d) or {}
         entries.append({"domain": d, "ip": e.get("ip", ""), "kind": kind, "ms": c.get("ms")})
     text = read_hosts_text(hosts_path(cfg))
@@ -1454,16 +1607,9 @@ def tail_log(n=200):
 
 
 def set_autostart(enabled):
-    try:
-        txt = CONFIG_PATH.read_text(encoding="utf-8")
-    except Exception:
-        txt = ""
-    val = "true" if enabled else "false"
-    new = re.sub(r"(?m)^autostart:\s*(true|false|True|False)\s*$", "autostart: " + val, txt, count=1)
-    if new == txt and not re.search(r"(?m)^autostart:", txt):
-        new = txt.rstrip("\n") + "\n\nautostart: " + val + "\n"
-    CONFIG_PATH.write_text(new, encoding="utf-8")
     cfg = load_config()
+    cfg["autostart"] = bool(enabled)
+    save_config(cfg)
     setup_autostart(cfg)
     return cfg
 
@@ -1542,17 +1688,16 @@ def retune_proxy_domain(cfg, domain):
 
 
 def retune_hosts_domain(cfg, domain):
-    """单个 hosts 域名重新测速选优，更新 hosts 标记块与 state.json。返回 (ip, ms) 或 None。"""
+    """单个 hosts 域名重新测速选优，更新 hosts 标记块与 config.json。返回 (ip, ms) 或 None。"""
     hcfg = cfg.get("hosts") or {}
-    gcfg = cfg.get("github") or {}
     timeout = float(hcfg.get("timeout") or 1.2)
     cands = set(system_dns(domain))
     for _ in range(2):
         cands |= doh_query(domain)
-    for urls in (hcfg.get("github_hosts_urls") or [], gcfg.get("github520_urls") or []):
-        if urls:
+    for g in (cfg.get("acceleration") or {}).values():
+        if isinstance(g, dict) and g.get("urls"):
             try:
-                cands |= github_hosts(urls).get(domain, set())
+                cands |= github_hosts(list(g.get("urls") or [])).get(domain, set())
             except Exception:
                 pass
     if not cands:
@@ -1577,10 +1722,9 @@ def retune_hosts_domain(cfg, domain):
 
 
 def apply_domain_ip(cfg, domain, ip, ms):
-    """只替换 hosts 标记块里该域名的 IP，并同步 state.json。"""
+    """只替换 hosts 标记块里该域名的 IP，并同步 config.json 的 state。"""
     pcfg = cfg.get("proxy") or {}
     hcfg = cfg.get("hosts") or {}
-    gcfg = cfg.get("github") or {}
     path = hosts_path(cfg)
     backup_dir = BASE / (hcfg.get("backup_dir") or "hosts_backup")
     text = read_hosts_text(path)
@@ -1606,9 +1750,13 @@ def apply_domain_ip(cfg, domain, ip, ms):
         new_entries.append((ip, domain))
     managed = set(d for _, d in new_entries)
     managed |= set(d.lower() for d in (pcfg.get("community_hosts") or []))
-    managed |= set(d.lower() for d in (hcfg.get("domains") or []))
-    managed |= set(d.lower() for d in (gcfg.get("domains") or []))
-    cleaned = clean_hosts_text(text, managed, drop_github520=bool(gcfg.get("enabled", True)))
+    managed |= _all_group_domains(cfg)
+    drop520 = True
+    try:
+        drop520 = bool(((cfg.get("acceleration") or {}).get("github") or {}).get("enabled", True))
+    except Exception:
+        pass
+    cleaned = clean_hosts_text(text, managed, drop_github520=drop520)
     write_hosts_file(path, build_final_hosts(cleaned, new_entries), backup_dir, backup=True)
     flush_dns()
     state = read_state()
@@ -1618,7 +1766,10 @@ def apply_domain_ip(cfg, domain, ip, ms):
     state["entries"] = [{"ip": i, "domain": d} for i, d in new_entries]
     state["updated_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     try:
-        STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg2 = load_config()
+        cfg2["state"] = state
+        save_config(cfg2)
+        CFG["state"] = state
     except Exception:
         pass
 
@@ -1834,6 +1985,86 @@ async def dashboard_handler(reader, writer):
                 await send("500 Internal Server Error", json.dumps({"ok": False, "message": str(e)[:200]}))
             return
 
+        if method == "POST" and path == "/api/settings":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            try:
+                cfg = load_config()
+                changed_restart = False
+                h = cfg.setdefault("hosts", {})
+                if "timeout" in data:
+                    v = float(data["timeout"])
+                    if not (0.3 <= v <= 15):
+                        raise ValueError("单次超时需在 0.3 ~ 15 秒之间")
+                    h["timeout"] = round(v, 2)
+                if "concurrency" in data:
+                    v = int(data["concurrency"])
+                    if not (1 <= v <= 64):
+                        raise ValueError("并发数需在 1 ~ 64 之间")
+                    h["concurrency"] = v
+                if "refresh_hours" in data:
+                    v = float(data["refresh_hours"])
+                    if not (0 <= v <= 168):
+                        raise ValueError("定时刷新需在 0 ~ 168 小时之间")
+                    h["refresh_hours"] = round(v, 2)
+                d = cfg.setdefault("dashboard", {})
+                if "dashboard_host" in data:
+                    v = str(data["dashboard_host"]).strip() or "127.0.0.1"
+                    if not re.match(r"^[A-Za-z0-9\.\-:]+$", v):
+                        raise ValueError("仪表盘地址不合法")
+                    if v != d.get("host"):
+                        changed_restart = True
+                    d["host"] = v
+                if "dashboard_port" in data:
+                    v = int(data["dashboard_port"])
+                    if not (1024 <= v <= 65535):
+                        raise ValueError("仪表盘端口需在 1024 ~ 65535 之间")
+                    if v != int(d.get("port") or 0):
+                        changed_restart = True
+                    d["port"] = v
+                save_config(cfg)
+                CFG.clear()
+                CFG.update(cfg)
+                msg = "设置已保存"
+                if changed_restart:
+                    msg = "设置已保存，仪表盘地址变更需重启服务后生效"
+                await send("200 OK", json.dumps({"ok": True, "message": msg, "restart_needed": changed_restart}, ensure_ascii=False))
+            except Exception as e:
+                await send("400 Bad Request", json.dumps({"ok": False, "message": str(e)[:200]}, ensure_ascii=False))
+            return
+
+        if method == "POST" and path == "/api/acceleration":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            group = str(data.get("group") or "").strip().lower()
+            enabled = bool(data.get("enabled"))
+            try:
+                cfg = load_config()
+                acc = cfg.get("acceleration") or {}
+                if group not in acc:
+                    raise ValueError("未知分组: %s" % group)
+                acc[group]["enabled"] = enabled
+                save_config(cfg)
+                CFG.clear()
+                CFG.update(cfg)
+            except Exception as e:
+                await send("400 Bad Request", json.dumps({"ok": False, "message": str(e)[:200]}, ensure_ascii=False))
+                return
+            if not DASH_STATE["retune_running"]:
+                DASH_STATE["retune_running"] = True
+                DASH_STATE["retune_started"] = time.time()
+                DASH_STATE["retune_error"] = ""
+                asyncio.create_task(_do_retune())
+            await send("200 OK", json.dumps({
+                "ok": True, "group": group, "enabled": enabled,
+                "message": "已" + ("开启" if enabled else "关闭") + "，正在重新调优",
+            }, ensure_ascii=False))
+            return
+
         await send("404 Not Found", json.dumps({"ok": False, "message": "not found"}))
     except Exception:
         pass
@@ -1907,8 +2138,12 @@ async def async_main(cfg):
 def print_status(cfg):
     print("== 配置 ==")
     print("autostart =", cfg.get("autostart"))
+    print("auto_retune =", cfg.get("auto_retune"))
     print("proxy.enabled =", (cfg.get("proxy") or {}).get("enabled"))
-    print("hosts.enabled =", (cfg.get("hosts") or {}).get("enabled"))
+    acc = cfg.get("acceleration") or {}
+    for name in acc:
+        g = acc.get(name) or {}
+        print("acceleration.%s = %s (%d 个域名)" % (name, g.get("enabled"), len(g.get("domains") or [])))
     print("")
 
     print("== 443 监听 ==")
@@ -1948,10 +2183,11 @@ def print_status(cfg):
 
 def main():
     global LOG_PATH
-    ap = argparse.ArgumentParser(description="Steam 工具箱：hosts 优选 + 社区反代 + 开机自启")
+    ap = argparse.ArgumentParser(description="SteamHostPicker：hosts 优选 + 本地反代 + 加速开关 + 本地仪表盘")
     ap.add_argument("--once", action="store_true", help="只更新 hosts 并设置开机自启，不常驻")
     ap.add_argument("--dry-run", action="store_true", help="只测速并打印结果，不修改系统")
     ap.add_argument("--status", action="store_true", help="查看当前状态")
+    ap.add_argument("--open", action="store_true", help="打开仪表盘页面")
     ap.add_argument("--daemon", action="store_true", help="守护模式（计划任务使用）")
     ap.add_argument("--no-hosts", action="store_true", help="跳过 hosts 更新")
     ap.add_argument("--no-proxy", action="store_true", help="不启动反代")
@@ -1959,7 +2195,19 @@ def main():
     args = ap.parse_args()
 
     cfg = load_config()
-    LOG_PATH = BASE / (cfg.get("log_file") or "logs/steam_tool.log")
+    LOG_PATH = BASE / (cfg.get("log_file") or "logs/steamhostpicker.log")
+
+    if args.open:
+        d = cfg.get("dashboard") or {}
+        host = d.get("host") or "127.0.0.1"
+        if host in ("0.0.0.0", "::", "::0"):
+            host = "127.0.0.1"
+        url = "http://%s:%d/" % (host, int(d.get("port") or 8765))
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        return 0
 
     if args.status:
         print_status(cfg)
@@ -1976,7 +2224,7 @@ def main():
         log("未获得管理员权限，无法修改 hosts；请右键以管理员身份运行")
         return 1
 
-    if not args.no_hosts and (cfg.get("hosts") or {}).get("enabled", True):
+    if not args.no_hosts and _enabled_groups(cfg):
         try:
             chosen, _entries = update_hosts(cfg, dry_run=False)
             print_result(chosen)

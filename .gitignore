@@ -3,6 +3,7 @@ certs/
 logs/
 cache/
 hosts_backup/
+config.json
 state.json
 dist/
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Steam Tool 仪表盘</title>
+<title>SteamHostPicker 仪表盘</title>
 <style>
 :root{
   --bg:#f5f6f8;
@@ -32,8 +32,8 @@
 html,body{margin:0;padding:0}
 body{background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
 button{font:inherit}
+input{font:inherit}
 .top{background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20}
-.wrap{max-width:1240px;margin:0 auto;padding:0 24px}
 .top-inner{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 24px;max-width:1240px;margin:0 auto;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:12px}
 .mark{width:34px;height:34px;border-radius:9px;background:var(--text);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;letter-spacing:.04em;flex:none}
@@ -51,6 +51,7 @@ button{font:inherit}
 .btn.ghost{border-color:transparent;background:transparent;color:var(--text-2)}
 .btn.ghost:hover{background:var(--surface-2)}
 .btn[disabled]{opacity:.55;cursor:not-allowed;transform:none}
+.btn.sm{padding:6px 12px;font-size:12px}
 main{max-width:1240px;margin:0 auto;padding:22px 24px 40px;display:grid;gap:18px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
 .stat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:13px 16px;min-width:0}
@@ -64,6 +65,12 @@ main{max-width:1240px;margin:0 auto;padding:22px 24px 40px;display:grid;gap:18px
 .panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
 .panel-head h2{margin:0;font-size:14px;font-weight:650;letter-spacing:-.01em}
 .meta{font-size:12px;color:var(--text-3)}
+.accel-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px}
+.accel{border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px 14px;background:var(--surface-2);display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.accel .info{min-width:0}
+.accel .name{font-size:13px;font-weight:650;margin-bottom:2px}
+.accel .desc{font-size:12px;color:var(--text-3);overflow-wrap:anywhere}
+.accel .desc.on{color:var(--ok)}
 .checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:10px}
 .check{border:1px solid var(--border);border-radius:var(--radius-sm);padding:11px 13px;background:var(--surface-2);min-width:0}
 .check .name{font-size:13px;font-weight:600;margin-bottom:6px}
@@ -92,10 +99,13 @@ td.num{text-align:right;white-space:nowrap}
 .tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;line-height:1.7;white-space:nowrap}
 .tag.steam{background:var(--accent-soft);color:var(--accent)}
 .tag.github{background:#f2f4f7;color:#344054}
+.tag.docker{background:#eef8ff;color:#026aa7}
+.tag.gog{background:#fdf2fa;color:#9e1f8a}
+.tag.ubisoft{background:#f2f4f7;color:#475467}
 .tag.community{background:var(--warn-soft);color:var(--warn)}
 .tag.other{background:#f2f4f7;color:#475467}
 .empty{padding:26px 12px;text-align:center;color:var(--text-3);font-size:13px}
-.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+.cols{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:18px;align-items:start}
 @media (max-width:960px){.cols{grid-template-columns:1fr}}
 .cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 @media (max-width:700px){.cfg-grid{grid-template-columns:1fr}}
@@ -118,6 +128,17 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .switch input:checked + .track::after{transform:translateX(16px)}
 .switch input:focus-visible + .track{outline:2px solid var(--accent);outline-offset:2px}
 .switch input:disabled + .track{opacity:.55}
+.settings{border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 14px;background:var(--surface-2);margin-bottom:12px}
+.settings .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;flex-wrap:wrap}
+.settings .row label{font-size:13px;color:var(--text-2);flex:none;min-width:92px}
+.settings .row .ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.settings input[type=number],.settings input[type=text]{width:88px;padding:6px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);font-family:var(--mono);font-size:12.5px}
+.settings input[type=text].wide{width:124px}
+.settings input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+.settings .unit{font-size:12px;color:var(--text-3)}
+.settings .hint{font-size:12px;color:var(--text-3);margin-top:2px}
+.settings .bar{display:flex;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.settings .bar .meta{font-size:12px;color:var(--text-3)}
 .log-box{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;height:420px;overflow:auto;font-family:var(--mono);font-size:12px;line-height:1.65}
 .log-line{white-space:pre-wrap;word-break:break-all;color:var(--text-2)}
 .log-line.warn{color:var(--warn)}
@@ -127,7 +148,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 .log-tools input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px}
 .foot{max-width:1240px;margin:0 auto;padding:0 24px 28px;font-size:12px;color:var(--text-3);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 #toast{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:60;pointer-events:none}
-.toast{background:#101828;color:#fff;font-size:13px;padding:9px 14px;border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.18);max-width:320px}
+.toast{background:#101828;color:#fff;font-size:13px;padding:9px 14px;border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.18);max-width:340px}
 .toast.ok{background:#05603a}
 .toast.warn{background:#93370d}
 .toast.fail{background:#912018}
@@ -138,10 +159,10 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 <header class="top">
   <div class="top-inner">
     <div class="brand">
-      <div class="mark" aria-hidden="true">ST</div>
+      <div class="mark" aria-hidden="true">SH</div>
       <div>
-        <h1>Steam Tool</h1>
-        <p class="sub">hosts 优选 · 社区反代 · 本地仪表盘</p>
+        <h1>SteamHostPicker</h1>
+        <p class="sub">hosts 优选 · 本地反代 · 加速开关</p>
       </div>
     </div>
     <div class="actions">
@@ -159,6 +180,16 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     <div class="stat"><div class="k">本地 CA</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
     <div class="stat"><div class="k">hosts 条目</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
     <div class="stat"><div class="k">上次调优</div><div class="v muted">读取中</div><div class="s">等待状态</div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>加速开关</h2>
+      <span class="meta">切换后自动重新调优并写入 hosts，关闭即从 hosts 移除</span>
+    </div>
+    <div class="accel-grid" id="accel">
+      <div class="accel"><div class="info"><div class="name">Steam</div><div class="desc">读取中</div></div><span class="switch"><span class="track"></span></span></div>
+    </div>
   </section>
 
   <section class="panel">
@@ -192,7 +223,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     <section class="panel">
       <div class="panel-head">
         <h2>配置</h2>
-        <span class="meta">config.yaml</span>
+        <span class="meta">config.json</span>
       </div>
       <div id="config">
         <div class="empty">读取中...</div>
@@ -213,7 +244,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 </main>
 
 <div class="foot">
-  <span>本地面板 127.0.0.1:8765</span>
+  <span>SteamHostPicker 本地仪表盘</span>
   <span>每 4 秒自动刷新</span>
 </div>
 
@@ -223,10 +254,13 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
 (function(){
   'use strict';
   var $ = function(id){ return document.getElementById(id); };
-  var state = { status:null, filter:'all', lastStatus:'', lastChecks:'', lastTable:'', lastCfg:'', logAuto:true, restarting:false, busy:false, wasRunning:false, lastLog:'', lastPid:null };
+  var state = { status:null, filter:'all', lastTable:'', lastCfg:'', logAuto:true, restarting:false, busy:false, wasRunning:false, lastPid:null, accelBusy:false };
 
-  var KIND_LABEL = {steam:'Steam', github:'GitHub', community:'反代', other:'其他'};
-  var KIND_ORDER = {steam:0, github:1, community:2, other:3};
+  var KIND_LABEL = {steam:'Steam', github:'GitHub', docker:'Docker', gog:'GOG', ubisoft:'Ubisoft', community:'反代', other:'其他'};
+  var KIND_ORDER = {steam:0, github:1, docker:2, gog:3, ubisoft:4, community:5, other:6};
+  var ACCEL_ORDER = ['steam','github','docker','gog','ubisoft'];
+  var ACCEL_NAME = {steam:'Steam', github:'GitHub', docker:'Docker', gog:'GOG', ubisoft:'Ubisoft'};
+  var ACCEL_DESC = {steam:'商店 API 与静态 CDN', github:'GitHub 及分域名', docker:'Docker Hub 与镜像仓库', gog:'GOG 商店与账户', ubisoft:'Ubisoft CDN'};
   var CHECK_ORDER = ['steam_community','steam_workshop','steam_store','github','raw_github'];
 
   function esc(s){
@@ -277,6 +311,54 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     if(box.getAttribute('data-h') !== html){ box.innerHTML = html; box.setAttribute('data-h', html); }
   }
 
+  function renderAccel(s){
+    var acc = (s.config && s.config.acceleration) || {};
+    var names = ACCEL_ORDER.filter(function(n){ return acc[n]; });
+    Object.keys(acc).forEach(function(n){ if(names.indexOf(n) < 0) names.push(n); });
+    var html = names.map(function(n){
+      var g = acc[n] || {};
+      var on = !!g.enabled;
+      var cnt = (g.domains || []).length;
+      return '<div class="accel"><div class="info"><div class="name">' + esc(ACCEL_NAME[n] || n) + '</div>' +
+        '<div class="desc' + (on ? ' on' : '') + '">' + (on ? '已开启' : '已关闭') + ' · ' + cnt + ' 个域名 · ' + esc(ACCEL_DESC[n] || '') + '</div></div>' +
+        '<label class="switch"><input type="checkbox" data-group="' + esc(n) + '"' + (on ? ' checked' : '') + (state.accelBusy ? ' disabled' : '') + '><span class="track"></span></label></div>';
+    }).join('');
+    var box = $('accel');
+    if(box.getAttribute('data-h') !== html){
+      box.innerHTML = html;
+      box.setAttribute('data-h', html);
+      Array.prototype.forEach.call(box.querySelectorAll('input[data-group]'), function(inp){
+        inp.addEventListener('change', onToggleAccel);
+      });
+    }
+  }
+
+  async function onToggleAccel(ev){
+    var inp = ev.target;
+    var group = inp.getAttribute('data-group');
+    var enabled = inp.checked;
+    state.accelBusy = true;
+    inp.disabled = true;
+    try{
+      var r = await fetch('/api/acceleration', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({group: group, enabled: enabled})});
+      var d = await r.json();
+      if(d.ok){
+        toast(d.message || '已保存', 'ok');
+        if(d.enabled) state.wasRunning = true;
+      }else{
+        inp.checked = !enabled;
+        toast(d.message || '设置失败', 'fail');
+      }
+    }catch(e){
+      inp.checked = !enabled;
+      toast('请求失败', 'fail');
+    }finally{
+      state.accelBusy = false;
+      inp.disabled = false;
+      refreshStatus();
+    }
+  }
+
   function renderChecks(s){
     var checks = s.checks || {};
     var keys = CHECK_ORDER.filter(function(k){ return checks[k]; });
@@ -302,10 +384,11 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   }
 
   function renderChips(counts, updatedAt){
-    var defs = [['all','全部'],['steam','Steam'],['github','GitHub'],['community','反代']];
-    var html = defs.map(function(d){
-      var n = counts[d[0]] || 0;
-      return '<button type="button" class="chip' + (state.filter === d[0] ? ' active' : '') + '" data-filter="' + d[0] + '">' + d[1] + ' ' + n + '</button>';
+    var order = ['all'].concat(ACCEL_ORDER, ['community','other']);
+    var html = order.filter(function(k){ return k === 'all' || (counts[k] || 0) > 0 || state.filter === k; }).map(function(k){
+      var n = k === 'all' ? (counts.all || 0) : (counts[k] || 0);
+      var label = k === 'all' ? '全部' : (KIND_LABEL[k] || k);
+      return '<button type="button" class="chip' + (state.filter === k ? ' active' : '') + '" data-filter="' + esc(k) + '">' + esc(label) + ' ' + n + '</button>';
     }).join('');
     var box = $('filters');
     if(box.getAttribute('data-h') !== html){
@@ -320,7 +403,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
       });
     }
     if(updatedAt){
-      var meta = document.querySelector('#filters').parentNode.querySelector('.meta');
+      var meta = box.parentNode.querySelector('.meta');
       if(meta) meta.textContent = '上次调优 ' + updatedAt;
     }
   }
@@ -330,8 +413,9 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     entries.sort(function(a,b){
       return (KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) || a.domain.localeCompare(b.domain);
     });
-    var counts = {all: entries.length, steam:0, github:0, community:0};
-    entries.forEach(function(e){ if(counts[e.kind] != null) counts[e.kind]++; });
+    var counts = {all: entries.length};
+    entries.forEach(function(e){ counts[e.kind] = (counts[e.kind] || 0) + 1; });
+    if(state.filter !== 'all' && !counts[state.filter]) state.filter = 'all';
     renderChips(counts, s.state.updated_at);
 
     var rows = entries.filter(function(e){ return state.filter === 'all' || e.kind === state.filter; });
@@ -348,10 +432,20 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   }
 
   function srcLabel(s, keys){
-    var map = {doh:'DoH', system_dns:'系统 DNS', github_hosts:'SteamHostSync', github520:'GitHub520'};
+    var map = {doh:'DoH', system_dns:'系统 DNS', github_hosts:'仓库 hosts 文件'};
     var on = [];
     keys.forEach(function(k){ if(s && s[k]) on.push(map[k] || k); });
     return on.length ? on.join(' / ') : '无';
+  }
+
+  function cfgSig(cfg){
+    var c = Object.assign({}, cfg || {});
+    delete c.state;
+    return JSON.stringify(c);
+  }
+
+  function cfgRow(k, v, cls){
+    return '<div class="cfg-row"><span class="k">' + esc(k) + '</span><span class="v' + (cls ? ' ' + cls : '') + '">' + esc(v) + '</span></div>';
   }
 
   function detailsBlock(title, items){
@@ -360,63 +454,78 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
            '<details><summary>查看' + esc(title) + '</summary><div class="list">' + items.map(function(i){ return esc(i); }).join('<br>') + '</div></details>';
   }
 
-  function cfgRow(k, v, cls){
-    return '<div class="cfg-row"><span class="k">' + esc(k) + '</span><span class="v' + (cls ? ' ' + cls : '') + '">' + esc(v) + '</span></div>';
-  }
-
   function renderConfig(cfg){
     if(!cfg) return;
-    var p = cfg.proxy || {}, h = cfg.hosts || {}, g = cfg.github || {}, d = cfg.dashboard || {};
+    var sig = cfgSig(cfg);
+    if(sig === state.lastCfg) return;
+    var ae = document.activeElement;
+    if(ae && $('config').contains(ae) && ae.tagName === 'INPUT') return;
+    state.lastCfg = sig;
+
+    var p = cfg.proxy || {}, h = cfg.hosts || {}, d = cfg.dashboard || {}, acc = cfg.acceleration || {};
     var extra = p.extra_hosts || {};
     var extraLines = [];
     Object.keys(extra).forEach(function(k){ extraLines.push(k + ': ' + (extra[k] || []).join(', ')); });
-    var html = '<div class="cfg-grid">';
+    var accLines = {};
+    Object.keys(acc).forEach(function(k){ accLines[k] = (acc[k] && acc[k].domains) || []; });
+
+    var html = '';
+    html += '<div class="settings">' +
+      '<div class="row"><label for="set-timeout">单次超时</label><div class="ctl"><input type="number" id="set-timeout" min="0.3" max="15" step="0.1" value="' + esc(h.timeout != null ? h.timeout : 1.2) + '"><span class="unit">秒（0.3 ~ 15）</span></div></div>' +
+      '<div class="row"><label for="set-concurrency">并发数</label><div class="ctl"><input type="number" id="set-concurrency" min="1" max="64" step="1" value="' + esc(h.concurrency != null ? h.concurrency : 16) + '"><span class="unit">1 ~ 64</span></div></div>' +
+      '<div class="row"><label for="set-refresh">定时刷新</label><div class="ctl"><input type="number" id="set-refresh" min="0" max="168" step="0.5" value="' + esc(h.refresh_hours != null ? h.refresh_hours : 6) + '"><span class="unit">小时（0 关闭）</span></div></div>' +
+      '<div class="row"><label for="set-dash-host">仪表盘地址</label><div class="ctl"><input type="text" id="set-dash-host" class="wide" value="' + esc(d.host || '127.0.0.1') + '"><span class="unit">:</span><input type="number" id="set-dash-port" min="1024" max="65535" step="1" value="' + esc(d.port || 8765) + '"><span class="unit">重启服务后生效</span></div></div>' +
+      '<div class="hint">超时与并发在下次调优时生效；定时刷新立即生效；地址改为 0.0.0.0 可局域网访问（无鉴权，谨慎）。</div>' +
+      '<div class="bar"><button class="btn primary sm" id="btn-save-settings" type="button">保存设置</button><span class="meta" id="settings-msg"></span></div>' +
+      '</div>';
+
+    html += '<div class="cfg-grid">';
 
     html += '<div class="cfg-group"><div class="cfg-title">基本</div>' +
       '<div class="cfg-row"><span class="k">开机自启</span>' +
       '<label class="switch"><input type="checkbox" id="autostart-toggle"' + (cfg.autostart ? ' checked' : '') + '><span class="track"></span></label></div>' +
-      cfgRow('日志文件', cfg.log_file || 'logs/steam_tool.log') +
+      cfgRow('自动调优', cfg.auto_retune ? '开启' : '关闭', cfg.auto_retune ? 'on' : 'off') +
+      cfgRow('日志文件', cfg.log_file || 'logs/steamhostpicker.log') +
       '</div>';
 
     html += '<div class="cfg-group"><div class="cfg-title">反代 proxy</div>' +
       cfgRow('启用', p.enabled ? '是' : '否', p.enabled ? 'on' : 'off') +
-      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443)) +
+      cfgRow('监听', (p.listen_host || '127.0.0.1') + ':' + (p.listen_port || 443) + '（443 固定）') +
       detailsBlock('反代域名', p.community_hosts || []) +
       detailsBlock('上游节点', p.upstream_ips || []) +
       detailsBlock('专用上游', extraLines) +
       '</div>';
 
-    html += '<div class="cfg-group"><div class="cfg-title">hosts 优选</div>' +
-      cfgRow('启用', h.enabled ? '是' : '否', h.enabled ? 'on' : 'off') +
-      detailsBlock('域名', h.domains || []) +
+    html += '<div class="cfg-group"><div class="cfg-title">hosts 优选参数</div>' +
       cfgRow('候选来源', srcLabel(h.sources, ['doh','system_dns','github_hosts'])) +
-      cfgRow('单次超时', (h.timeout != null ? h.timeout : 1.2) + ' s') +
-      cfgRow('并发数', String(h.concurrency != null ? h.concurrency : 16)) +
-      cfgRow('定时刷新', (h.refresh_hours ? ('每 ' + h.refresh_hours + ' 小时') : '关闭')) +
       cfgRow('备份目录', h.backup_dir || 'hosts_backup') +
-      detailsBlock('SteamHostSync 源', h.github_hosts_urls || []) +
+      cfgRow('hosts 文件', h.hosts_file || '系统默认') +
       '</div>';
 
-    html += '<div class="cfg-group"><div class="cfg-title">GitHub 优选</div>' +
-      cfgRow('启用', g.enabled ? '是' : '否', g.enabled ? 'on' : 'off') +
-      detailsBlock('域名', g.domains || []) +
-      cfgRow('候选来源', srcLabel(g.sources, ['doh','system_dns','github520'])) +
-      detailsBlock('GitHub520 源', g.github520_urls || []) +
-      '</div>';
+    var accHtml = '';
+    Object.keys(acc).forEach(function(k){
+      var g = acc[k] || {};
+      accHtml += '<div class="cfg-row"><span class="k">' + esc(ACCEL_NAME[k] || k) + '</span>' +
+        '<span class="v' + (g.enabled ? ' on' : ' off') + '">' + (g.enabled ? '已开启' : '已关闭') + ' · ' + ((g.domains || []).length) + ' 域名</span></div>';
+      if(accLines[k] && accLines[k].length){
+        accHtml += '<details><summary>查看' + esc(ACCEL_NAME[k] || k) + '域名</summary><div class="list">' + accLines[k].map(esc).join('<br>') + '</div></details>';
+      }
+    });
+    html += '<div class="cfg-group"><div class="cfg-title">加速分组</div>' + accHtml + '</div>';
 
     html += '<div class="cfg-group"><div class="cfg-title">仪表盘 dashboard</div>' +
       cfgRow('启用', d.enabled ? '是' : '否', d.enabled ? 'on' : 'off') +
-      cfgRow('监听', (d.host || '127.0.0.1') + ':' + (d.port || 8765)) +
+      cfgRow('当前地址', 'http://' + (d.host || '127.0.0.1') + ':' + (d.port || 8765)) +
       '</div>';
 
     html += '</div>';
+
     var box = $('config');
-    if(box.getAttribute('data-h') !== html){
-      box.innerHTML = html;
-      box.setAttribute('data-h', html);
-      var t = $('autostart-toggle');
-      if(t) t.addEventListener('change', onToggleAutostart);
-    }
+    box.innerHTML = html;
+    var t = $('autostart-toggle');
+    if(t) t.addEventListener('change', onToggleAutostart);
+    var sv = $('btn-save-settings');
+    if(sv) sv.addEventListener('click', onSaveSettings);
   }
 
   async function onToggleAutostart(ev){
@@ -436,13 +545,40 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     }
   }
 
+  async function onSaveSettings(){
+    var btn = $('btn-save-settings');
+    if(btn) btn.disabled = true;
+    var payload = {
+      timeout: parseFloat($('set-timeout').value),
+      concurrency: parseInt($('set-concurrency').value, 10),
+      refresh_hours: parseFloat($('set-refresh').value),
+      dashboard_host: $('set-dash-host').value.trim(),
+      dashboard_port: parseInt($('set-dash-port').value, 10)
+    };
+    try{
+      var r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+      var d = await r.json();
+      if(d.ok){
+        toast(d.message || '设置已保存', d.restart_needed ? 'warn' : 'ok');
+        state.lastCfg = '';
+        refreshStatus();
+      }else{
+        toast(d.message || '保存失败', 'fail');
+      }
+    }catch(e){
+      toast('请求失败', 'fail');
+    }finally{
+      if(btn) btn.disabled = false;
+    }
+  }
+
   function renderLogs(lines){
     var box = $('log-box');
     var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
     var html = lines.map(function(l){
       var cls = '';
-      if(/警告|失败|错误|Exception|Traceback|error/i.test(l)) cls = 'warn';
-      else if(/已启动|已更新|已设置|已刷新|完成/.test(l)) cls = 'ok';
+      if(/警告|失败|错误|Exception|Traceback|error|502|504/i.test(l)) cls = 'warn';
+      else if(/已启动|已更新|已设置|已刷新|完成|已保存/.test(l)) cls = 'ok';
       return '<div class="log-line ' + cls + '">' + esc(l) + '</div>';
     }).join('');
     if(!html) html = '<div class="log-line muted">暂无日志</div>';
@@ -467,6 +603,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
     state.status = s;
     if(state.lastPid == null) state.lastPid = s.service.pid;
     renderStats(s);
+    renderAccel(s);
     renderChecks(s);
     renderTable(s);
     renderConfig(s.config);
@@ -541,6 +678,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
               state.restarting = false;
               state.lastPid = d.service.pid;
               state.lastTable = '';
+              state.lastCfg = '';
               renderStatus(d);
               toast('服务已恢复', 'ok');
               refreshLogs();
@@ -565,7 +703,7 @@ details .list{font-family:var(--mono);font-size:11.5px;color:var(--text-2);margi
   $('btn-retune').addEventListener('click', doRetune);
   $('btn-restart').addEventListener('click', doRestart);
   $('btn-refresh').addEventListener('click', function(){
-    state.lastStatus = '';
+    state.lastCfg = '';
     refreshStatus();
     refreshLogs();
   });
