@@ -30,7 +30,8 @@
 - **安全写入 hosts**：以标记块管理（`# >>> SteamTool BEGIN`），改动前自动备份（仅保留最近 20 份），内容未变化不写盘，不触碰其他条目
 - **本地仪表盘**：浅色专业风格、单文件零依赖；连接状态、测速结果、配置、日志一屏查看；加速开关、自动调优开关、可编辑设置（超时 / 并发 / 刷新间隔 / 仪表盘端口 / 自定义访问域名）、重新调优、重启服务、一键打开备份与日志文件夹
 - **异常自动调优**：连接检测发现某项异常时，自动只对对应域名重新调优（hosts 域名重新测速选优，反代域名重新探测上游），单域名 45 秒冷却；可在仪表盘开关，默认开启
-- **开机自启 & 定时刷新**：计划任务最高权限运行（不弹 UAC），按设定间隔自动重新调优（修改间隔立即生效）；启动时先监听 443 / 仪表盘端口，再在后台测速更新 hosts，不会因测速阻塞页面
+- **开机自启 & 定时刷新**：计划任务最高权限运行（不弹 UAC），按设定间隔自动重新调优（修改间隔立即生效）；启动时先检查 443 / 仪表盘端口——被本项目旧实例占用会自动结束旧进程后接管，被其他程序占用则提示退出；随后先监听端口，再在后台测速更新 hosts
+- **启动打开仪表盘**：启动时会自动用默认浏览器打开仪表盘页面（默认开启，可在配置中关闭「启动打开仪表盘」开关；内部重启服务不会重复弹页面）
 - **自定义访问域名**：仪表盘监听地址固定 `127.0.0.1`，端口可改；可填写自定义域名（如 `steamhost.com`），自动写入 hosts 指向 `127.0.0.1`，访问 `http://steamhost.com:<端口>` 即直达仪表盘
 - **开箱即用**：内置 openssl（`bin/openssl/`），不依赖 PyYAML、不依赖系统安装 Git 或 OpenSSL；提供 `start.cmd` 与 `dashboard.cmd` 两个双击脚本
 - **自签 CA**：仅用于本地反代域名，私钥在本机生成、不入库
@@ -121,6 +122,7 @@ python steam_tool.py [参数]
 | `--no-hosts` | 本次跳过 hosts 更新 |
 | `--no-proxy` | 本次不启动反代 |
 | `--no-elevate` | 不自动请求管理员权限 |
+| `--no-browser` | 启动时不自动打开仪表盘页面 |
 | `--daemon` | 守护模式（计划任务使用） |
 
 ## 本地仪表盘
@@ -149,6 +151,7 @@ python steam_tool.py [参数]
 | `POST /api/acceleration` | `{"group": "docker", "enabled": true}` 开关某个加速分组（开启仅调优该分组，关闭仅移除） |
 | `POST /api/autostart` | `{"enabled": true}` 开关开机自启 |
 | `POST /api/auto-retune` | `{"enabled": true}` 开关异常自动调优 |
+| `POST /api/open-dashboard` | `{"enabled": true}` 开关启动时自动打开仪表盘 |
 | `POST /api/open-folder` | `{"target": "backup" \| "logs"}` 在资源管理器打开备份 / 日志目录 |
 | `POST /api/restart` | 重启服务（约 1 到 2 秒） |
 
@@ -162,6 +165,7 @@ python steam_tool.py [参数]
 |---|---|---|
 | `autostart` | `true` | 开机自启开关（登录时由计划任务启动） |
 | `auto_retune` | `true` | 连接检测异常时自动对对应域名重新调优 |
+| `open_dashboard` | `true` | 启动时自动用默认浏览器打开仪表盘（可在仪表盘配置区关闭） |
 | `proxy.enabled` | `true` | 是否启用本地反代 |
 | `proxy.listen_host` / `listen_port` | `127.0.0.1` / `443` | 反代监听地址。端口需保持 `443`：客户端只连 443，改了无法接管 |
 | `proxy.community_hosts` | `steamcommunity.com`、`www.steamcommunity.com`、`raw.githubusercontent.com`、`store.steampowered.com` | 走本地反代的域名 |

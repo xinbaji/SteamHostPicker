@@ -181,6 +181,7 @@ def _shs_urls(name):
 DEFAULT_CONFIG = {
     "autostart": True,
     "auto_retune": True,
+    "open_dashboard": True,
     "proxy": {
         "enabled": True,
         "listen_host": "127.0.0.1",
@@ -356,6 +357,129 @@ def elevate():
         return rc > 32
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# 端口占用处理 / 启动打开仪表盘
+# ---------------------------------------------------------------------------
+
+def _port_listening(port):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.6)
+            return s.connect_ex(("127.0.0.1", int(port))) == 0
+    except Exception:
+        return False
+
+
+def _port_pids(port):
+    pids = set()
+    if os.name != "nt":
+        return pids
+    try:
+        r = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True,
+                           timeout=10, creationflags=NO_WINDOW)
+        suffix = ":" + str(int(port))
+        for line in (r.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 5 and parts[0].upper() == "TCP" \
+                    and parts[3].upper() == "LISTENING" and parts[1].endswith(suffix):
+                try:
+                    pids.add(int(parts[4]))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return pids
+
+
+def _proc_image(pid):
+    try:
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = ctypes.c_ulong(len(buf))
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value
+            return ""
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return ""
+
+
+def _is_our_process(pid):
+    if int(pid) == os.getpid():
+        return False
+    img = _proc_image(pid)
+    if not img:
+        return False
+    name = os.path.basename(img).lower()
+    if name == "steamhostpicker.exe":
+        return True
+    if FROZEN and os.path.normcase(img) == os.path.normcase(sys.executable):
+        return True
+    if name in ("python.exe", "pythonw.exe"):
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine" % int(pid)],
+                capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
+            return "steam_tool.py" in (r.stdout or "").lower()
+        except Exception:
+            return False
+    return False
+
+
+def _kill_pid(pid):
+    try:
+        subprocess.run(["taskkill", "/PID", str(int(pid)), "/F"], capture_output=True,
+                       timeout=10, creationflags=NO_WINDOW)
+    except Exception:
+        pass
+
+
+def _wait_port_free(port, timeout=4.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if not _port_listening(port):
+            return True
+        time.sleep(0.2)
+    return not _port_listening(port)
+
+
+def _free_project_ports(ports):
+    """端口被本项目旧实例占用则结束旧进程并等端口释放；返回被其他程序占用的端口列表。"""
+    busy_other = []
+    for port in ports:
+        if not _port_listening(port):
+            continue
+        pids = _port_pids(port)
+        ours = [p for p in pids if _is_our_process(p)]
+        for p in ours:
+            log("端口 %d 被本项目旧进程占用（PID %d），结束旧进程" % (port, p))
+            _kill_pid(p)
+        if ours and _wait_port_free(port, 4.0):
+            continue
+        if _port_listening(port):
+            busy_other.append(port)
+    return busy_other
+
+
+def _open_browser_url(cfg):
+    d = cfg.get("dashboard") or {}
+    host = _alias(cfg) or "127.0.0.1"
+    port = int(d.get("port") or 8765)
+    url = "http://%s:%d/" % (host, port)
+    try:
+        import webbrowser
+        webbrowser.open(url)
+        log("已打开仪表盘: %s" % url)
+    except Exception as e:
+        log("打开仪表盘失败: %s" % e)
 
 
 # ---------------------------------------------------------------------------
@@ -2146,14 +2270,14 @@ async def _restart_service():
     await asyncio.sleep(0.5)
     try:
         if FROZEN:
-            cmd = [sys.executable, "--daemon", "--no-hosts"]
+            cmd = [sys.executable, "--daemon", "--no-hosts", "--no-browser"]
         else:
             exe = sys.executable
             if exe.lower().endswith("python.exe"):
                 w = Path(exe).with_name("pythonw.exe")
                 if w.exists():
                     exe = str(w)
-            cmd = [exe, str(Path(__file__).resolve()), "--daemon", "--no-hosts"]
+            cmd = [exe, str(Path(__file__).resolve()), "--daemon", "--no-hosts", "--no-browser"]
         subprocess.Popen(
             cmd, cwd=str(BASE), creationflags=0x00000008 | NO_WINDOW, close_fds=True,
         )
@@ -2275,6 +2399,21 @@ async def dashboard_handler(reader, writer):
                 CFG.clear()
                 CFG.update(cfg)
             await send("200 OK", json.dumps({"ok": True, "auto_retune": enabled}))
+            return
+
+        if method == "POST" and path == "/api/open-dashboard":
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                data = {}
+            enabled = bool(data.get("enabled"))
+            with HOSTS_LOCK:
+                cfg = load_config()
+                cfg["open_dashboard"] = enabled
+                save_config(cfg)
+                CFG.clear()
+                CFG.update(cfg)
+            await send("200 OK", json.dumps({"ok": True, "open_dashboard": enabled}))
             return
 
         if method == "POST" and path == "/api/open-folder":
@@ -2410,7 +2549,7 @@ async def _bind_server(handler, host, port, ssl=None, retries=30, delay=0.5):
     raise last
 
 
-async def async_main(cfg, startup_update=False):
+async def async_main(cfg, startup_update=False, open_browser=True):
     global UPSTREAMS, SERVER_CTX, UPSTREAM_CTX, EXTRA_UPSTREAMS
     cfg = load_config()  # 重新读取，确保拿到启动测速后写入的最新 state
     CFG.clear()
@@ -2442,6 +2581,8 @@ async def async_main(cfg, startup_update=False):
     tasks = []
     if hours > 0:
         tasks.append(asyncio.create_task(refresh_loop(cfg, hours)))
+    if dash_server is not None and open_browser:
+        tasks.append(asyncio.create_task(asyncio.to_thread(_open_browser_url, cfg)))
     for dom in (pcfg.get("extra_hosts") or {}):
         try:
             tasks.append(asyncio.create_task(asyncio.to_thread(retune_proxy_domain, cfg, dom.lower())))
@@ -2521,6 +2662,7 @@ def main():
     ap.add_argument("--no-hosts", action="store_true", help="跳过 hosts 更新")
     ap.add_argument("--no-proxy", action="store_true", help="不启动反代")
     ap.add_argument("--no-elevate", action="store_true", help="不自动请求管理员权限")
+    ap.add_argument("--no-browser", action="store_true", help="启动时不打开仪表盘页面")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -2552,6 +2694,26 @@ def main():
             return 0
         log("未获得管理员权限，无法修改 hosts；请右键以管理员身份运行")
         return 1
+
+    if not args.once:
+        # 端口占用检查：本项目旧实例占用则结束它，其他程序占用则提示并退出
+        ports = []
+        pcheck = cfg.get("proxy") or {}
+        if (not args.no_proxy) and pcheck.get("enabled", True):
+            ports.append(int(pcheck.get("listen_port") or 443))
+        dcheck = cfg.get("dashboard") or {}
+        if dcheck.get("enabled", True):
+            ports.append(int(dcheck.get("port") or 8765))
+        busy = _free_project_ports(ports)
+        if busy:
+            msg = "端口被其他程序占用，无法启动: %s" % ", ".join(str(p) for p in busy)
+            log(msg)
+            if FROZEN and not args.no_elevate:
+                try:
+                    ctypes.windll.user32.MessageBoxW(None, msg, "SteamHostPicker", 0x10)
+                except Exception:
+                    pass
+            return 1
 
     will_proxy = (not args.no_proxy) and (cfg.get("proxy") or {}).get("enabled", True)
     do_update = (not args.no_hosts) and bool(_enabled_groups(cfg))
@@ -2592,7 +2754,11 @@ def main():
             else:
                 log("本地 CA 安装失败，Steam 可能不信任反代证书")
         try:
-            asyncio.run(async_main(cfg, startup_update=do_update))
+            asyncio.run(async_main(
+                cfg,
+                startup_update=do_update,
+                open_browser=bool(cfg.get("open_dashboard", True)) and not args.no_browser,
+            ))
         except KeyboardInterrupt:
             pass
     elif do_update:
