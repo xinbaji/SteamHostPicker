@@ -158,6 +158,13 @@ DEFAULT_CONFIG = {
         "listen_host": "127.0.0.1",
         "listen_port": 443,
         "community_hosts": ["steamcommunity.com", "www.steamcommunity.com", "raw.githubusercontent.com", "store.steampowered.com"],
+        # 按加速分组控制的额外反代域名：仅在该分组开启时写入 hosts（SNI 阻断、需无 SNI 转发）
+        "group_hosts": {
+            "docker": [
+                "docker.com", "docker.io", "registry-1.docker.io",
+                "index.docker.io", "registry.hub.docker.com",
+            ],
+        },
         "extra_hosts": {
             "raw.githubusercontent.com": [
                 "185.199.111.133", "185.199.110.133", "185.199.108.133", "185.199.109.133",
@@ -166,6 +173,11 @@ DEFAULT_CONFIG = {
                 "23.77.15.30", "184.28.184.117", "23.15.142.182", "23.2.86.121",
                 "23.222.206.106", "23.197.226.96", "184.29.46.118", "23.201.103.62",
             ],
+            "docker.com": ["23.185.0.4"],
+            "docker.io": ["98.80.22.4", "54.146.190.197"],
+            "registry-1.docker.io": ["54.163.9.144", "54.146.190.197", "3.216.164.230"],
+            "index.docker.io": ["34.238.144.20", "32.195.254.228"],
+            "registry.hub.docker.com": ["184.195.94.126"],
         },
         "upstream_ips": [
             "23.33.126.183", "23.46.155.170", "23.46.155.168",
@@ -198,6 +210,11 @@ DEFAULT_CONFIG = {
             "enabled": False,
             "domains": DOCKER_DOMAINS,
             "urls": _shs_urls("Hosts_docker"),
+            "seed_ips": {
+                "hub.docker.com": ["104.18.41.121", "172.64.146.135"],
+                "login.docker.com": ["104.18.41.121", "172.64.146.135"],
+                "docs.docker.com": ["18.65.14.8", "3.170.185.69", "108.156.245.35"],
+            },
         },
         "gog": {
             "enabled": False,
@@ -341,6 +358,14 @@ def valid_public_ip(ip):
             return False
         if a == 100 and 64 <= b <= 127:
             return False
+        if a == 198 and b in (18, 19):
+            return False
+        if a == 198 and b == 51 and parts[2] == 100:
+            return False
+        if a == 192 and b == 0 and parts[2] == 2:
+            return False
+        if a == 203 and b == 0 and parts[2] == 113:
+            return False
         return True
     except Exception:
         return False
@@ -464,9 +489,8 @@ def fetch_hosts_source(url, timeout=10, cache_ttl=6 * 3600, log_fail=True):
             last_err = "empty response"
         except Exception as e:
             last_err = e
-            msg = str(e)
-            if attempt == 0 and any(c in msg for c in ("502", "503", "504")):
-                time.sleep(0.5)
+            if attempt == 0:
+                time.sleep(0.4)
                 continue
             break
     if log_fail and last_err is not None:
@@ -720,9 +744,36 @@ def _alias(cfg):
     return a
 
 
+def _group_hosts(cfg):
+    gh = (cfg.get("proxy") or {}).get("group_hosts") or {}
+    out = {}
+    if isinstance(gh, dict):
+        for g, ds in gh.items():
+            out[str(g).lower()] = [str(d).lower() for d in (ds or []) if d]
+    return out
+
+
+def _proxy_domains(cfg, only_enabled=True):
+    """走本地反代的域名：固定反代列表 + 已开启分组对应的 group_hosts。"""
+    pcfg = cfg.get("proxy") or {}
+    domains = [d.lower() for d in (pcfg.get("community_hosts") or [])]
+    enabled = set(n for n, _l, _u in _enabled_groups(cfg))
+    for g, ds in _group_hosts(cfg).items():
+        if only_enabled and g not in enabled:
+            continue
+        for d in ds:
+            if d not in domains:
+                domains.append(d)
+    return domains
+
+
+def _all_proxy_domains(cfg):
+    return _proxy_domains(cfg, only_enabled=False)
+
+
 def _managed_domains(cfg):
     m = set(_all_group_domains(cfg))
-    m |= set(d.lower() for d in ((cfg.get("proxy") or {}).get("community_hosts") or []))
+    m |= set(_all_proxy_domains(cfg))
     al = _alias(cfg)
     if al:
         m.add(al)
@@ -733,6 +784,7 @@ def _prune_chosen(cfg, chosen):
     keep = set()
     for _n, lst, _u in _enabled_groups(cfg):
         keep.update(lst)
+    keep -= set(_all_proxy_domains(cfg))
     return {d: v for d, v in (chosen or {}).items()
             if d in keep and isinstance(v, dict) and v.get("ip")}
 
@@ -740,7 +792,7 @@ def _prune_chosen(cfg, chosen):
 def build_entries(cfg, chosen):
     """根据配置 + chosen 生成 hosts 条目（反代指向 127.0.0.1、仪表盘别名、各启用分组优选 IP）。"""
     pcfg = cfg.get("proxy") or {}
-    community = [d.lower() for d in (pcfg.get("community_hosts") or [])]
+    community = _proxy_domains(cfg)
     entries = []
     seen = set()
     if pcfg.get("enabled", True):
@@ -751,7 +803,7 @@ def build_entries(cfg, chosen):
     if al and al not in seen:
         entries.append(("127.0.0.1", al))
         seen.add(al)
-    community_set = set(community)
+    community_set = set(_all_proxy_domains(cfg))
     for _n, lst, _u in _enabled_groups(cfg):
         for d in lst:
             if d in seen or d in community_set:
@@ -806,6 +858,17 @@ def _collect_candidates(cfg, groups):
             if d not in domains:
                 domains.append(d)
     candidates = {d: set() for d in domains}
+    # 每组可配置 seed_ips（已知可用的固定候选，防 DNS 污染导致候选全错）
+    acc = cfg.get("acceleration") or {}
+    for name, lst, _u in groups:
+        seeds = ((acc.get(name) or {}).get("seed_ips") or {})
+        if isinstance(seeds, dict):
+            for d, ips in seeds.items():
+                d = str(d).lower()
+                if d in candidates:
+                    for ip in (ips or []):
+                        if valid_public_ip(ip):
+                            candidates[d].add(ip)
 
     def dns_work(d):
         ips = set()
@@ -903,9 +966,6 @@ def _pick_best(cfg, domains, candidates, timeout=None):
         b = best.get(d)
         if b:
             chosen[d] = (b[1], b[2])
-        elif shortlists.get(d):
-            arr = shortlists[d]
-            chosen[d] = (arr[0][2], arr[0][1])
     return chosen
 
 
@@ -920,7 +980,7 @@ def _select_groups(cfg, groups):
     candidates = _collect_candidates(cfg, groups)
     chosen = _pick_best(cfg, domains, candidates)
 
-    # 兜底：仍无结果的域名，并入旧 hosts / 旧 state 的 IP，多轮补查 DoH 并放宽超时
+    # 兜底：仍无结果的域名，并发补查（旧 hosts / 旧 state / 系统 DNS / DoH），只接受 HTTPS 实测通过的节点
     missing = [d for d in domains if d not in chosen]
     if not missing:
         return chosen
@@ -929,7 +989,9 @@ def _select_groups(cfg, groups):
     timeout = max(float(hcfg.get("timeout") or 1.2), 3.0)
     old = parse_old_block(read_hosts_text(hosts_path(cfg)))
     st_chosen = (cfg.get("state") or {}).get("chosen") or {}
-    for d in missing:
+    workers = max(1, min(int(hcfg.get("concurrency") or 64), 8))
+
+    def retry_one(d):
         cands = set(candidates.get(d) or ())
         if old.get(d):
             cands.add(old[d])
@@ -940,28 +1002,46 @@ def _select_groups(cfg, groups):
             cands |= system_dns(d)
         except Exception:
             pass
-        for _ in range(3):
-            try:
-                cands |= doh_query(d)
-            except Exception:
-                pass
+        try:
+            cands |= doh_query(d)
+        except Exception:
+            pass
+        cands = [ip for ip in cands if valid_public_ip(ip)][:12]
         if not cands:
-            log("警告: %s 无可用 IP，将回退系统 DNS" % d)
-            continue
+            return d, None
         arr = []
-        for ip in cands:
-            p = tcp_probe(ip, 443, timeout)
-            if p is not None:
-                arr.append((p[0], p[1], ip))
+        with ThreadPoolExecutor(max_workers=min(6, len(cands))) as ex2:
+            futs = {ex2.submit(tcp_probe, ip, 443, max(timeout, 2.0)): ip for ip in cands}
+            for fut in as_completed(futs):
+                ip = futs[fut]
+                try:
+                    p = fut.result()
+                except Exception:
+                    p = None
+                if p is not None:
+                    arr.append((p[0], p[1], ip))
         arr.sort(key=lambda x: (-x[0], x[1]))
-        for _cnt, med, ip in arr[:5]:
-            if https_ok(ip, d, timeout=8):
-                chosen[d] = (ip, med)
-                break
-        if d not in chosen and arr:
-            chosen[d] = (arr[0][2], arr[0][1])
-        if d not in chosen:
-            log("警告: %s 无可用 IP，将回退系统 DNS" % d)
+        top = arr[:4]
+        if not top:
+            return d, None
+        with ThreadPoolExecutor(max_workers=min(4, len(top))) as ex3:
+            futs = {ex3.submit(https_ok, ip, d, 5): (med, ip) for _cnt, med, ip in top}
+            for fut in as_completed(futs):
+                med, ip = futs[fut]
+                try:
+                    ok = fut.result()
+                except Exception:
+                    ok = False
+                if ok:
+                    return d, (ip, med)
+        return d, None
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(missing))) as ex:
+        for d, pick in ex.map(retry_one, missing):
+            if pick:
+                chosen[d] = pick
+            else:
+                log("警告: %s 无可用 IP，将回退系统 DNS" % d)
     return chosen
 
 
@@ -971,6 +1051,11 @@ def update_hosts(cfg, dry_run=False, only_groups=None):
     only_groups: 仅测速这些分组（增量），其它已启用分组的已有结果保留。
     """
     groups = _enabled_groups(cfg)
+    proxied = set(_all_proxy_domains(cfg))
+    if proxied:
+        # 已走本地反代的域名不再参与 hosts 测速
+        groups = [(n, [d for d in lst if d not in proxied], u) for n, lst, u in groups]
+        groups = [g for g in groups if g[1]]
     if only_groups:
         og = set(only_groups)
         groups = [g for g in groups if g[0] in og]
@@ -1048,9 +1133,14 @@ def ensure_certs(extra_domains=None):
             required.add(d.lower())
 
     openssl = find_openssl()
+    conf = BASE / "bin" / "openssl" / "openssl.cnf"
+    env = dict(os.environ)
+    if conf.exists():
+        env["OPENSSL_CONF"] = str(conf)
 
     def run(args):
-        subprocess.run([openssl] + args, check=True, capture_output=True, creationflags=NO_WINDOW)
+        subprocess.run([openssl] + args, check=True, capture_output=True,
+                       creationflags=NO_WINDOW, env=env)
 
     if not ca_crt.exists() or not ca_key.exists():
         if not openssl:
@@ -1705,7 +1795,7 @@ def build_status(cfg):
         if isinstance(g, dict):
             for d in (g.get("domains") or []):
                 kind_of[str(d).lower()] = name
-    community_set = set(d.lower() for d in (pcfg.get("community_hosts") or []))
+    community_set = set(_all_proxy_domains(cfg))
     alias = _alias(cfg)
     chosen = state.get("chosen") or {}
     entries = []
@@ -1917,7 +2007,7 @@ def _auto_retune_worker(domain):
                 return
             cfg = load_config()
             pcfg = cfg.get("proxy") or {}
-            is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
+            is_proxy = domain in _all_proxy_domains(cfg)
             if is_proxy:
                 log("自动调优: %s 异常，重新探测反代上游" % domain)
                 ok = retune_proxy_domain(cfg, domain)
@@ -1981,7 +2071,7 @@ async def _task_retune_domain(domain):
     log("仪表盘: 开始单独调优 %s" % domain)
     cfg = load_config()
     pcfg = cfg.get("proxy") or {}
-    is_proxy = domain in [d.lower() for d in (pcfg.get("community_hosts") or [])]
+    is_proxy = domain in _all_proxy_domains(cfg)
     if is_proxy:
         ok = await asyncio.to_thread(retune_proxy_domain, cfg, domain)
         log("仪表盘: %s 反代上游探测完成，可用 %d 个" % (domain, len(ok)))
@@ -2274,7 +2364,7 @@ async def _bind_server(handler, host, port, ssl=None, retries=30, delay=0.5):
     raise last
 
 
-async def async_main(cfg):
+async def async_main(cfg, startup_update=False):
     global UPSTREAMS, SERVER_CTX, UPSTREAM_CTX, EXTRA_UPSTREAMS
     cfg = load_config()  # 重新读取，确保拿到启动测速后写入的最新 state
     CFG.clear()
@@ -2311,6 +2401,9 @@ async def async_main(cfg):
             tasks.append(asyncio.create_task(asyncio.to_thread(retune_proxy_domain, cfg, dom.lower())))
         except Exception:
             pass
+    # 先监听端口，再在后台做启动测速，避免测速耗时导致仪表盘/反代迟迟不可用
+    if startup_update:
+        _schedule_tune(_task_retune_all, "启动调优")
     try:
         async with server:
             await server.serve_forever()
@@ -2414,7 +2507,49 @@ def main():
         log("未获得管理员权限，无法修改 hosts；请右键以管理员身份运行")
         return 1
 
-    if not args.no_hosts and _enabled_groups(cfg):
+    will_proxy = (not args.no_proxy) and (cfg.get("proxy") or {}).get("enabled", True)
+    do_update = (not args.no_hosts) and bool(_enabled_groups(cfg))
+
+    if args.once:
+        if do_update:
+            try:
+                chosen, _entries = update_hosts(cfg, dry_run=False)
+                print_result(chosen)
+                log("hosts 已更新，%d 个域名" % len(chosen))
+            except PermissionError as e:
+                log("写入 hosts 失败（需要管理员权限）: %s" % e)
+            except Exception as e:
+                log("更新 hosts 出错: %s" % e)
+        try:
+            setup_autostart(cfg)
+        except Exception as e:
+            log("设置开机自启失败: %s" % e)
+        return 0
+
+    try:
+        setup_autostart(cfg)
+    except Exception as e:
+        log("设置开机自启失败: %s" % e)
+
+    proxy_ready = False
+    if will_proxy:
+        try:
+            proxy_ready = ensure_certs(_all_proxy_domains(cfg))
+        except Exception as e:
+            log("证书生成失败: %s" % e)
+            proxy_ready = False
+
+    if proxy_ready:
+        if not ca_trusted():
+            if install_ca():
+                log("本地 CA 已安装到受信任根")
+            else:
+                log("本地 CA 安装失败，Steam 可能不信任反代证书")
+        try:
+            asyncio.run(async_main(cfg, startup_update=do_update))
+        except KeyboardInterrupt:
+            pass
+    elif do_update:
         try:
             chosen, _entries = update_hosts(cfg, dry_run=False)
             print_result(chosen)
@@ -2423,26 +2558,6 @@ def main():
             log("写入 hosts 失败（需要管理员权限）: %s" % e)
         except Exception as e:
             log("更新 hosts 出错: %s" % e)
-
-    try:
-        setup_autostart(cfg)
-    except Exception as e:
-        log("设置开机自启失败: %s" % e)
-
-    if args.once:
-        return 0
-
-    if not args.no_proxy and (cfg.get("proxy") or {}).get("enabled", True):
-        if ensure_certs((cfg.get("proxy") or {}).get("community_hosts") or []):
-            if not ca_trusted():
-                if install_ca():
-                    log("本地 CA 已安装到受信任根")
-                else:
-                    log("本地 CA 安装失败，Steam 可能不信任反代证书")
-            try:
-                asyncio.run(async_main(cfg))
-            except KeyboardInterrupt:
-                pass
     return 0
 
 
